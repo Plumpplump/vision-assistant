@@ -43,7 +43,13 @@ class Settings:
     surface_height_m: float = 0.75
     distance_scale: float = 1.0
     # alerts
-    alerts_enabled: bool = True
+    alerts_enabled: bool = False
+    # Automatic "vehicle approaching" cue from track kinematics. It is a
+    # sub-switch of alerts_enabled, so no sound plays until path alerts are on.
+    vehicle_alerts_enabled: bool = True
+    # Automatic "a person may have fallen" cue from persistent pose evidence.
+    # Also a sub-switch of alerts_enabled.
+    fall_alerts_enabled: bool = True
     alert_style: str = "soft"
     alert_volume: float = 0.45
     alert_close_m: float = 0.6
@@ -53,17 +59,57 @@ class Settings:
     # speech
     wake_enabled: bool = True
     wake_word: str = "hey vision"
+    # Hands-free: the always-on VAD loop answers a recognised command without
+    # the wake phrase. Background chatter that is not a command is ignored.
+    hands_free: bool = True
+    # Proximity gate for hands-free commands. A loudness/distance estimate
+    # rejects voices that are clearly farther away; it is not speaker ID.
+    voice_gate_enabled: bool = True
+    voice_max_distance_m: float = 1.5
+    voice_reference_db: float = -28.0
+    voice_reference_distance_m: float = 0.6
+    voice_gate_snr_db: float = 6.0
+    # True after the first explicit Talk/wake utterance or the Settings
+    # calibration button. Until then the -28 dB default is used.
+    voice_calibrated: bool = False
+    # Silero VAD speech threshold. Lower = more sensitive (better for quiet
+    # speakers, more false triggers in a noisy room).
+    vad_threshold: float = 0.4
     greet_enabled: bool = True
     greet_name: str = "David"
     follow_up_seconds: float = 6.0
     asr_backend: str = "parakeet"
+    # Repair the transit words Parakeet mishears (exit/acid, bus stop/bust stop).
+    asr_repair: bool = True
     listen_seconds: float = 8.0
     speech_enabled: bool = True
     speech_volume: float = 1.0
     voice: str = "af_heart"
     speed: float = 1.0
+    # navigation
+    nav_speed_mps: float = 1.2
+    # Demo walker: advance the route from elapsed time. Off by default so a
+    # phone uses real footfalls/position; enable it for a laptop demo.
+    nav_simulate_walk: bool = False
+    nav_floor_height_m: float = 3.0
+    nav_high_floor: int = 3
+    # Compass: true north = magnetic north + declination + user offset.
+    nav_declination_deg: float = -2.5
+    nav_heading_offset_deg: float = 0.0
+    nav_step_length_m: float = 0.7
+    # "auto" uses TinyHAR when its bundle is present, else the rule-based
+    # vertical-motion classifier.
+    motion_backend: str = "auto"
+    # "auto" uses RapidOCR/PP-OCR when installed, else no text reader.
+    ocr_backend: str = "auto"
+    # accessibility
+    ui_scale: float = 1.0
+    high_contrast: bool = False
     # model selection
     describer: str = "auto"
+    # VLM input budget for object/room descriptions (multiple of 32). 192 is a
+    # little sharper than 128 at a small latency cost; sign crops use 224.
+    vlm_detail: int = 192
     clip_threshold: float = 0.22
 
     def normalized(self) -> "Settings":
@@ -83,9 +129,38 @@ class Settings:
         self.corridor = _clamp(float(self.corridor), 0.1, 1.0)
         self.speech_volume = _clamp(float(self.speech_volume), 0.0, 1.0)
         self.speed = _clamp(float(self.speed), 0.5, 2.0)
+        self.vad_threshold = _clamp(float(self.vad_threshold), 0.15, 0.85)
+        self.voice_max_distance_m = _clamp(
+            float(self.voice_max_distance_m), 0.3, 5.0
+        )
+        self.voice_reference_db = _clamp(float(self.voice_reference_db), -70.0, -5.0)
+        self.voice_reference_distance_m = _clamp(
+            float(self.voice_reference_distance_m), 0.2, 2.0
+        )
+        self.voice_gate_snr_db = _clamp(float(self.voice_gate_snr_db), 0.0, 20.0)
+        self.ui_scale = _clamp(float(self.ui_scale), 1.0, 1.8)
         self.listen_seconds = _clamp(float(self.listen_seconds), 1.0, 30.0)
         self.follow_up_seconds = _clamp(float(self.follow_up_seconds), 0.0, 30.0)
         self.clip_threshold = _clamp(float(self.clip_threshold), 0.10, 0.60)
+        self.nav_speed_mps = _clamp(float(self.nav_speed_mps), 0.5, 2.0)
+        self.nav_floor_height_m = _clamp(float(self.nav_floor_height_m), 2.0, 5.0)
+        self.nav_high_floor = int(max(2, min(20, int(self.nav_high_floor))))
+        self.nav_declination_deg = _clamp(
+            float(self.nav_declination_deg), -180.0, 180.0
+        )
+        self.nav_heading_offset_deg = _clamp(
+            float(self.nav_heading_offset_deg), -180.0, 180.0
+        )
+        self.nav_step_length_m = _clamp(float(self.nav_step_length_m), 0.4, 1.2)
+        self.vlm_detail = int(
+            max(96, min(320, round(float(self.vlm_detail) / 32.0) * 32))
+        )
+        self.wake_word = (self.wake_word or "").strip() or "hey vision"
+        self.greet_name = (self.greet_name or "").strip() or "David"
+        self.describer = (self.describer or "").strip() or "auto"
+        self.asr_backend = (self.asr_backend or "").strip() or "parakeet"
+        self.motion_backend = (self.motion_backend or "").strip() or "auto"
+        self.ocr_backend = (self.ocr_backend or "").strip() or "auto"
         return self
 
     def save(self, path: Path | None = None) -> Path:
@@ -105,6 +180,8 @@ class Settings:
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
+            return cls()
+        if not isinstance(raw, dict):
             return cls()
         known = {field.name for field in fields(cls)}
         defaults = cls()

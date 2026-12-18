@@ -26,6 +26,15 @@ cleanup: about 1.5 GB. `tools/package_models.py` decides what ships.
                  adapters/detection/tracker.py    (stable IDs)
     Notes      : 0.18-0.24 s per 640x360 frame on this CPU.
 
+1.1a MoveNet SinglePose Lightning (person pose)
+    Files      : src/assets/models/movenet/model.onnx (9 MB)
+    Role       : 17 COCO keypoints on a YOLO person crop; feed the
+                 walking/standing/sitting/waving/fallen rules.
+    Licence    : Apache-2.0 (Xenova export of Google MoveNet).
+    Code       : adapters/pose/movenet.py; domain/pose.py rules.
+    Notes      : use the float model.onnx; the int8 export gave near-zero
+                 keypoint scores on our test crops.
+
 1.2 Silero VAD (voice activity detection)
     Files      : src/assets/models/silero-vad/silero_vad.onnx (632 KB, int8)
     Role       : decides whether a chunk of microphone audio is speech;
@@ -82,10 +91,29 @@ cleanup: about 1.5 GB. `tools/package_models.py` decides what ships.
     Code       : adapters/models/qwen_runner.py (QwenVlRunner, greedy decode
                  with KV cache)
                  adapters/models/qwen_vlm.py  (QwenVlmDescriber)
-    Notes      : 128 px input, max ~20 output words; 3-5 s per answer; loaded
-                 lazily on first use, never at startup.
+    Notes      : app descriptions default to 192 px (Settings), 224 px for sign crops; max ~20
+                 output words; 3-5 s per answer; loaded lazily on first use,
+                 never at startup.
 
-1.7 NOT SHIPPED / REJECTED
+1.7 MODEL HARNESS (no new weights)
+    Code       : app/harness.py (bounded sign/place loop)
+                 domain/harness.py (schema, steps, evidence, result)
+                 domain/lexicon.py (object groups, CLIP prompts, sign concepts)
+                 adapters/detection/signs.py (OpenCV sign candidates)
+                 domain/signs.py (sign text -> typed reading -> short answer)
+    Loop       : schema -> OpenCV shape candidates -> MobileCLIP2 zero-shot
+                 confirmation -> Qwen read (detail=224 px) -> concise answer.
+                 Each tool is a guarded wrapper: missing/broken bundles degrade.
+    Vocabulary : home / office / street / transit word lists feed CLIP prompts
+                 and fluent object names; COCO aliases stay in one place.
+    ASR repair : domain/asr_repair.py corrects transit words (exit/acid,
+                 bus stop/bust stop) only when a place cue is present.
+    Memory     : domain/memory.py resolves "it"/"there"/"the sign" to the last
+                 answered object/sign/place (90 s expiry, 12 turns).
+    Notes      : CLIP still uses the 0.22 threshold; Qwen sign crops raise the
+                 image budget to 224 px; the whole loop is ~2-4 s on this CPU.
+
+1.8 NOT SHIPPED / REJECTED
     Streaming zipformer EN int8 (73 MB, Apache-2.0): removed from assets.
         Optional live partials; re-fetch with `fetch_models.py --partials`.
     MobileCLIP2-S0 int8 (felixhrdyn, 107 MB): deleted after testing showed the
@@ -94,25 +122,43 @@ cleanup: about 1.5 GB. `tools/package_models.py` decides what ships.
         languages.
     LFM3-Omni-2B, OWLv2, Depth-Anything-V2-S, Kokoro, Piper, YuNet: considered,
         not installed (see plan.md).
+    Traffic-signal classifier: not shipped. The eight-class schema, reviewed
+        boxes and safety policy are in docs/traffic-signals.md; a
+        MobileNetV3/EfficientNet-Lite ONNX state classifier is the intended
+        first model, but the current data is only 7 usable crops.
+    DFC2023 crosscity bins (AmmarAlmzayek/dfc2023-crosscity-bins-e2s0, 24.6M):
+        satellite nDSM/building-roof height from 512x512 RGB, not personal
+        altitude; PyTorch/CUDA, no ONNX; research-only. Rejected for runtime.
+
+1.9 OPTIONAL NAVIGATION MODELS (not in the default bundle)
+    TinyHAR-style 1D CNN (vertical motion): 7-channel IMU+altitude windows,
+        ~0.1-1 MB ONNX, trained locally by tools/train_vertical_motion.py.
+        Without src/assets/models/tinyhar/ the app uses the rule fallback in
+        domain/motion.py.
+    RapidOCR / PP-OCR (floor signs): optional rapidocr-onnxruntime wheel,
+        Apache-2.0, ~10-20 MB. Reads 12/F, Level 3, G, B1, 地下, 地庫2.
+        Without it Assistant.read_floor_sign() reports unavailable.
+    Model notes and training/evaluation rules: docs/motion-and-ocr.md.
 
 
 2. PYTHON PACKAGES (runtime)
 ============================
 
-flet>=1.1.2                 UI toolkit (desktop/web/Android client).
-flet-audio>=1.1.2           ft.Audio service for TTS and earcons.
-flet-audio-recorder>=1.1.2  microphone capture on desktop/Android/web
+flet>=1.1.4                 UI toolkit (desktop/web/Android client).
+flet-audio>=1.1.4           ft.Audio service for TTS and earcons.
+flet-audio-recorder>=1.1.4  microphone capture on desktop/Android/web
                             (16 kHz mono PCM16 streaming, VAD endpointing).
                             Needs Android RECORD_AUDIO permission.
-onnxruntime>=1.27.0         inference for every model above (CPU).
+onnxruntime>=1.28.0,<2.0    inference for YOLO/TTS/CLIP/Qwen and Silero VAD (CPU).
 numpy>=2.0                  frames, audio samples, embeddings, earcon synthesis.
 opencv-python-headless      camera capture, resize, JPEG encode/decode, drawing.
-sherpa-onnx>=2.0.1          Silero VAD + Parakeet ASR runtime.
+sherpa-onnx>=2.0.1          Parakeet/zipformer ASR, run in an isolated worker.
+flet-camera>=1.1.4          Android/iOS camera preview + JPEG stream.
 platformdirs>=4.0           per-user settings path (~/.config/vision-assist).
 tokenizers>=0.23            CLIP and Qwen tokenizers (tokenizer.json).
 
 Dev-only:
-pytest, pytest-asyncio      unit tests (210, no camera/audio needed).
+pytest, pytest-asyncio      unit tests (438, no camera/audio needed).
 flet-cli/desktop/web        flet run / build.
 flet[test]                  Flutter integration harness (unusable here: no cmake).
 pyarrow>=17                 tools/bench_asr.py parquet corpus.
@@ -181,8 +227,32 @@ src/domain/              pure logic, no I/O, no Flet:
   hazards.py             HazardMonitor: corridor + distance + confirmation,
                          emits enter/change/clear events.
   scene.py               detection -> speakable SceneItems; COCO label aliases.
+  lexicon.py             home/office/street/transit vocabulary, CLIP prompts,
+                         sign concepts; single source of spoken labels/aliases.
+  memory.py              ConversationMemory: "it"/"there"/sign referents
+                         (90 s expiry, 12 turns).
+  asr_repair.py          deterministic transit-word repair (exit/acid,
+                         bus stop/bust stop), domain-gated.
+  signs.py               SignReading schema, sign/direction parsing, concise
+                         sign and place answers.
+  harness.py             harness schema (HarnessSchema/Step/Evidence/Result),
+                         pronoun resolution, detector hint.
   intents.py             rule-based intents (scene/check/locate/describe/find/
-                         stop/mute/help), wake-phrase stripping, fuzzy matching.
+                         sign/place/route/stop/mute/help), route paraphrase
+                         and destination extraction, wake-phrase stripping,
+                         fuzzy matching.
+  navigation.py          place index, duplicate-name choice, OSM pedestrian
+                         graph, Dijkstra, turn instructions and NavigationSession.
+  heading.py             tilt-compensated magnetometer heading, HK declination,
+                         circular filter and compass words.
+  steps.py               accelerometer footfall detector for GPS-free advance.
+  altitude.py            barometric altitude -> floor estimate, hysteresis,
+                         high-floor/lift/exit advice, OCR floor override.
+  motion.py              vertical-motion window, TinyHAR contract and the
+                         deterministic rule-based classifier.
+  ocr.py                 floor-label parsing (12/F, Level 3, G, B1, 地下).
+  (no separate city module: Intent.CITY and reference-gallery policy live in
+   domain/intents.py and src/app/assistant.py)
   settings.py            Settings dataclass + JSON persistence + clamping.
 
 src/adapters/            I/O and models:
@@ -192,6 +262,8 @@ src/adapters/            I/O and models:
   capture/demo_source.py synthetic frames for camera-less demos.
   detection/yolo_onnx.py YOLO11n letterbox/decode/NMS, COCO labels.
   detection/tracker.py   greedy-IoU tracking, stable IDs, confirmation.
+  detection/signs.py     OpenCV sign candidates (green EXIT, red MTR logo,
+                         dark direction panel, yellow/blue bus-stop pole).
   detection/preview.py   annotated JPEG for the preview.
   models/base.py         Describer protocol, DescribeRequest, capabilities.
   models/registry.py     name -> describer factory; "auto" picks Qwen if
@@ -201,6 +273,10 @@ src/adapters/            I/O and models:
   models/clip.py         MobileCLIP2-B embeddings + open-vocab scoring.
   models/qwen_runner.py  Qwen3.5 ONNX preprocess/prefill/KV-cache decode.
   models/qwen_vlm.py     Qwen adapter implementing Describer; short prompts.
+  sensors/motion.py      TinyHAR ONNX loader + rule/auto factory.
+  ocr/rapidocr.py        optional RapidOCR/PP-OCR reader for floor signs.
+  models/gallery.py      MobileCLIP2 image-reference gallery (HK city,
+                         promenade vs road, bus-stop vs street-lamp).
   speech/asr.py          Parakeet (and optional zipformer) ASR adapters.
   speech/vad.py          Silero VAD trimming and live endpointing.
   speech/microphone.py   FletAudioRecorderMicrophone (PCM16 stream, async
@@ -214,6 +290,9 @@ src/app/assistant.py     orchestration: camera->detection->hazards->alerts,
                          ASR/TTS, wake loop, intents, search, calibration,
                          startup warming. No Flet imports; audio goes through
                          the Speaker port.
+src/app/harness.py       bounded sign/place model loop: OpenCV shapes ->
+                         MobileCLIP2 confirmation -> Qwen read -> concise
+                         answer, with per-step evidence and graceful fallback.
 
 src/ui/app.py            Flet UI: AppBar, preview, status/answer panels, Talk,
                          settings dialog, shake-to-talk, preview loop.
@@ -227,22 +306,31 @@ tools/patch_android_apk.py  adds libcxxshim.so to a built APK, aligns and
                          Python runtime provides.
 tools/android/libcxxshim.cpp  defines std::__ndk1::__hash_memory for Android;
                          adapters/speech/sherpa_compat.py preloads it.
-tools/package_models.py  APK profiles: apk (169 MB), apk-vision (907 MB),
+tools/package_models.py  APK profiles: apk (178 MB), apk-vision (916 MB),
                          apk-full (1.5 GB), full; parks optional models.
 tools/bench_asr.py       WER/RTF benchmark (LibriSpeech dummy, pyarrow+ffmpeg).
 tools/test_wake.py       acoustic wake probe (human or TTS, alarm simulation).
 tools/audition_alerts.py renders every earcon to WAV for listening tests.
+tools/build_reference_gallery.py embeds sample_photos/HK, Lamps, bus and
+                         Ocean Promenade references for city, promenade/road
+                         and bus-stop/lamp checks.
+tools/build_osm_graph.py converts a raw Overpass extract into the bundled
+                         OSM pedestrian graph (ODbL attribution kept).
+tools/label_signals.py   traffic-signal crop proposals, reviewed-box manifest
+                         and scene-safe label-stratified train/val split.
+tools/train_vertical_motion.py  dev-only TinyHAR-style 1D CNN training and ONNX
+                         export (requires torch in the training environment).
 
-tests/                   210 pytest unit tests. test_yolo, test_paradee,
+tests/                   635 pytest unit tests. test_yolo, test_paradee,
                          test_asr, test_clip auto-skip when assets are missing.
 
 
 5. SIZE SUMMARY
 ===============
 
-Core (always shipped): yolo 11 + paradee 8.1 + g2p 13 + silero 0.6 +
-parakeet 131 = about 169 MB.
-apk-vision:  + Qwen VLM 704 MB  = about 907 MB.
+Core (always shipped): yolo 11 + movenet 9 + paradee 8.1 + g2p 13 +
+silero 0.6 + parakeet 131 = about 178 MB.
+apk-vision:  + Qwen VLM 704 MB  = about 916 MB.
 apk-full:    + MobileCLIP2-B 576 MB = about 1.5 GB assets.
 Expected APK also includes the Flet/Flutter runtime, so allow headroom over
 the asset number when packing.

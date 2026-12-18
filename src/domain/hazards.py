@@ -33,7 +33,7 @@ from .distance import (
     size_ratio,
     vertical_of,
 )
-from .types import AlertEvent, Band, Hazard, Track, Vertical
+from .types import AlertEvent, Band, Hazard, Track
 
 DEFAULT_CORRIDOR = 0.35
 DEFAULT_MIN_SIZE_RATIO = 0.03
@@ -153,7 +153,3 @@ class HazardMonitor:
             key=lambda hazard: hazard.distance_m or 1e9,
         )
         return events
-
-
-def vertical_is_floor(vertical: Vertical) -> bool:
-    return vertical is Vertical.FLOOR

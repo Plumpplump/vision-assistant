@@ -64,6 +64,13 @@ DEFAULT_ALLOWED: frozenset[str] = frozenset(
         "suitcase",
         "potted plant",
         "teddy bear",
+        "wine glass",
+        "umbrella",
+        "dog",
+        "traffic light",
+        "toothbrush",
+        "sports ball",
+        "skateboard",
     }
 )
 

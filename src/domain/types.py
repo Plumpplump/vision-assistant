@@ -27,10 +27,6 @@ class Box:
         return max(0.0, self.y2 - self.y1)
 
     @property
-    def area(self) -> float:
-        return self.width * self.height
-
-    @property
     def center_x(self) -> float:
         return (self.x1 + self.x2) / 2.0
 
@@ -68,9 +64,6 @@ class Track:
     misses: int = 0
     confirmed: bool = False
     last_seen: float = 0.0
-
-    def copy_box(self, box: Box) -> None:
-        self.box = box
 
 
 class Band(str, Enum):
@@ -144,6 +137,9 @@ def distance_speech(distance: float | None) -> str:
     """Human phrasing that never pretends to centimetre accuracy."""
     if distance is None:
         return ""
+    if distance <= 0.25:
+        # Rounding 0.2 m to the nearest half metre produced "about 0 metres".
+        return "very close"
     if distance <= 3.0:
         words = HALF_METRE_WORDS.get(round(distance * 2) / 2)
         if words:
@@ -201,6 +197,52 @@ class AlertEvent:
 
 
 @dataclass(frozen=True)
+class Motion:
+    """What one tracked object is doing over a short time window."""
+
+    track_id: int
+    label: str
+    box: Box
+    distance_m: float | None = None
+    pan: float = 0.0
+    speed_mps: float | None = None
+    moving: bool = False
+    approaching: bool = False
+    direction: str = "unknown"  # toward | away | left | right | still | unknown
+    confidence: float = 0.0
+
+    @property
+    def position(self) -> str:
+        if self.pan < -0.15:
+            return "left"
+        if self.pan > 0.15:
+            return "right"
+        return "ahead"
+
+    @property
+    def direction_speech(self) -> str:
+        return {
+            "toward": "coming toward you",
+            "away": "moving away",
+            "left": "moving left",
+            "right": "moving right",
+            "still": "not moving",
+        }.get(self.direction, "moving")
+
+
+@dataclass(frozen=True)
+class Activity:
+    """A person action inferred from pose keypoints."""
+
+    track_id: int
+    label: str
+    box: Box
+    confidence: float = 0.0
+    position: str = "ahead"
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class SceneItem:
     """One described object, for the UI and for spoken summaries."""
 
@@ -230,4 +272,6 @@ class FrameScene:
     detections: list[Detection] = field(default_factory=list)
     hazards: list[Hazard] = field(default_factory=list)
     items: list[SceneItem] = field(default_factory=list)
+    motions: list[Motion] = field(default_factory=list)
+    activities: list[Activity] = field(default_factory=list)
     timestamp: float = 0.0

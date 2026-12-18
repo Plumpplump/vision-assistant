@@ -12,6 +12,7 @@ Adapted from the sibling ``schooluniform`` project. Two changes matter here:
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from pathlib import Path
@@ -83,10 +84,14 @@ class OpenCVSource:
     def _open_message(self) -> str:
         if self._is_file():
             return f"Could not open {self.name}. Check that the file exists."
+        hint = (
+            "`fuser -v /dev/video0`"
+            if sys.platform.startswith("linux")
+            else "another app or a camera permission prompt"
+        )
         return (
             f"{self.name} is busy or unavailable. Another app (or a leftover "
-            "`flet run`) may be holding the camera — checking `fuser -v "
-            "/dev/video0` shows it. Retrying…"
+            f"`flet run`) may be holding the camera — {hint} shows it. Retrying…"
         )
 
     def _run(self) -> None:

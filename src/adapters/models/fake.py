@@ -15,18 +15,14 @@ class FakeDescriber:
     name = "fake"
     capabilities = Capabilities(accepts_image=False, max_sentences=2)
 
-    def __init__(self) -> None:
-        self._loaded = False
-
     @property
     def error(self) -> str | None:
         return None
 
     def load(self) -> None:
-        self._loaded = True
+        return None
 
     def describe(self, request: DescribeRequest) -> str:
-        self.load()
         hint = (request.hint or "").strip()
         if hint:
             return f"That looks like a {hint}."

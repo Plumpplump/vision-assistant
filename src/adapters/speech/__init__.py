@@ -7,6 +7,14 @@ from .sherpa_compat import preload as _preload_sherpa
 _preload_sherpa()
 
 from .asr import Asr, AsrError, ParakeetAsr, UnavailableAsr, ZipformerAsr, create_asr
+from .audio import (
+    AudioConditioner,
+    estimate_distance_m,
+    noise_floor_db,
+    normalize_peak,
+    rms_db,
+    voice_is_near,
+)
 from .earcons import Earcons
 from .microphone import (
     Microphone,
@@ -21,8 +29,14 @@ from .vad import LiveEndpoint, PassthroughSegmenter, SpeechSegmenter
 __all__ = [
     "Asr",
     "AsrError",
+    "AudioConditioner",
     "DEFAULT_VOICE",
     "Earcons",
+    "estimate_distance_m",
+    "noise_floor_db",
+    "normalize_peak",
+    "rms_db",
+    "voice_is_near",
     "LiveEndpoint",
     "Microphone",
     "MicrophoneError",

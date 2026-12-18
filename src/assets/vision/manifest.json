@@ -1,0 +1,196 @@
+{
+  "note": "Embeddings derived from sample_photos; verify source photo licences before distribution.",
+  "model": "MobileCLIP2-B",
+  "entries": [
+    {
+      "file": "sample_photos/HK/Hong_Kong_Night_Skyline.jpg",
+      "label": "Hong Kong Island night skyline",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/images5.jpeg",
+      "label": "Central and Victoria Harbour from above",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/images7.jpeg",
+      "label": "Central skyline at dusk",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/pexels-willianjusten-35568036.jpg",
+      "label": "Bank of China Tower and Central",
+      "kind": "landmark"
+    },
+    {
+      "file": "sample_photos/HK/PY241216TST006.jpg",
+      "label": "Tsim Sha Tsui street with a Canton Road sign",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/HK_QWB_traffic.jpg",
+      "label": "Queensway in Admiralty with glass towers and buses",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/Ki-Lung-Street.jpg",
+      "label": "Ki Lung Street shophouses and stalls",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/HK_Admiralty_Drake_Street_Admiralty_Centre_sidewalk_visitors_waiting_Nov-2012.jpg",
+      "label": "Admiralty Centre sidewalk",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/images1.jpeg",
+      "label": "Hong Kong street junction with old buildings",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/images2.jpeg",
+      "label": "Hong Kong street corner with old tenements",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/images3.jpeg",
+      "label": "bus stop outside a shopping mall",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/HK/images4.jpeg",
+      "label": "busy street with double-decker buses and neon signs",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/images6.jpeg",
+      "label": "view over a Hong Kong park and harbour",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/HK/ywCraPc9YWa94qnX3eT5FY.jpg",
+      "label": "Hong Kong street canyon with shops and pedestrians",
+      "kind": "city"
+    },
+    {
+      "file": "sample_photos/Lamps/50076269indexPhoto.jpg",
+      "label": "green decorative street lamp",
+      "kind": "lamp"
+    },
+    {
+      "file": "sample_photos/Lamps/decorative-road-light.jpg",
+      "label": "double street lamp between towers",
+      "kind": "lamp"
+    },
+    {
+      "file": "sample_photos/Lamps/images.jpeg",
+      "label": "row of decorative lamps at night",
+      "kind": "lamp"
+    },
+    {
+      "file": "sample_photos/Lamps/images2.jpeg",
+      "label": "tall grey street lamp",
+      "kind": "lamp"
+    },
+    {
+      "file": "sample_photos/Lamps/README.jpeg",
+      "label": "green street lamp beside a tree",
+      "kind": "lamp"
+    },
+    {
+      "file": "sample_photos/bus/bustop02_20250213.jpg",
+      "label": "KMB bus stop sign and shelter",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/HK_Central_Man_Kwong_Street_Harbour_Building_Bus_Stop_KMB_n_Citybus_1.JPG",
+      "label": "KMB and Citybus stop signs",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/South_Horizons_Public_Transport_Interchange.jpg",
+      "label": "covered bus terminus",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/images.jpeg",
+      "label": "bus stop shelter",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/images (1).jpeg",
+      "label": "bus stop sign",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/images (2).jpeg",
+      "label": "bus stop",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/bus-shelter-advertising.jpg",
+      "label": "bus shelter with advertising",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/caption.jpg",
+      "label": "bus stop",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/bus/Bus-4-scaled.webp",
+      "label": "bus stop",
+      "kind": "bus_stop"
+    },
+    {
+      "file": "sample_photos/Ocean Promenade/Avenue-Stars-5.renditionimage.900.900.jpeg",
+      "label": "waterfront promenade with the harbour skyline",
+      "kind": "promenade"
+    },
+    {
+      "file": "sample_photos/Ocean Promenade/af14ae58-cf3b-4435-a299-1a049bebdc64_75ba2df3.jpg.webp",
+      "label": "harbourfront promenade beside a raised road",
+      "kind": "promenade"
+    },
+    {
+      "file": "sample_photos/Ocean Promenade/deep-water-bay-hong-kong-6.jpg",
+      "label": "seaside promenade with a railing and lamp",
+      "kind": "promenade"
+    },
+    {
+      "file": "sample_photos/Ocean Promenade/images.jpeg",
+      "label": "paved waterfront promenade along the harbour",
+      "kind": "promenade"
+    },
+    {
+      "file": "sample_photos/Ocean Promenade/images2.jpeg",
+      "label": "paved promenade with palm trees and a clock tower",
+      "kind": "promenade"
+    },
+    {
+      "file": "sample_photos/HK/HK_QWB_traffic.jpg",
+      "label": "multi-lane road with buses and trams",
+      "kind": "road"
+    },
+    {
+      "file": "sample_photos/HK/PY241216TST006.jpg",
+      "label": "Canton Road with vehicles and shops",
+      "kind": "road"
+    },
+    {
+      "file": "sample_photos/HK/images4.jpeg",
+      "label": "busy road with double-decker buses",
+      "kind": "road"
+    },
+    {
+      "file": "sample_photos/HK/images1.jpeg",
+      "label": "street junction with traffic",
+      "kind": "road"
+    },
+    {
+      "file": "sample_photos/HK/images2.jpeg",
+      "label": "street corner with traffic and pedestrians",
+      "kind": "road"
+    }
+  ]
+}

@@ -60,3 +60,44 @@ def test_pcm_conversion_keeps_odd_tail_out():
     assert samples.dtype == np.float32
     assert len(samples) == 2
     assert samples[1] == 0.5
+
+
+def test_wav_format_reads_rate_and_channels(tmp_path):
+    path = tmp_path / "stereo.wav"
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(48000)
+        handle.writeframes(b"\0" * 384)
+    assert FletAudioRecorderMicrophone._wav_format(path) == (48000, 2, 16)
+
+
+def test_to_float32_downmixes_stereo():
+    # L = 0.5, R = -0.5 -> mono 0.0
+    frame = struct.pack("<hh", 16384, -16384)
+    samples = FletAudioRecorderMicrophone._to_float32(frame * 3, channels=2)
+    assert samples.dtype == np.float32
+    assert len(samples) == 3
+    assert np.allclose(samples, 0.0)
+
+
+def test_wav_blocks_are_resampled_to_16k(monkeypatch):
+    mic = FletAudioRecorderMicrophone(page=None)
+    mic._wav_rate = 48000
+    block = np.arange(480, dtype=np.float32) / 480.0
+    converted = mic._convert_to_16k(block)
+    assert len(converted) == 160
+    assert mic._convert_to_16k(np.zeros(10, dtype=np.float32)).dtype == np.float32
+
+
+def test_audio_conditioner_is_stateful_across_blocks(monkeypatch):
+    from adapters.speech.audio import AudioConditioner
+
+    conditioner = AudioConditioner()
+    stream = np.sin(np.arange(1600) * 0.1).astype(np.float32)
+    split = np.concatenate(
+        [conditioner.process(stream[:800]), conditioner.process(stream[800:])]
+    )
+    conditioner.reset()
+    whole = conditioner.process(stream)
+    assert np.allclose(split, whole, atol=1e-6)

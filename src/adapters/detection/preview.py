@@ -7,7 +7,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from domain.types import Band, FrameScene
+from domain.types import FrameScene
 
 COLOR_HAZARD = (60, 60, 235)
 COLOR_OTHER = (90, 190, 120)
@@ -74,11 +74,3 @@ def encode_jpeg(image: np.ndarray) -> bytes:
 
 def annotate_jpeg(image: np.ndarray, scene: FrameScene) -> bytes:
     return encode_jpeg(annotate(image, scene))
-
-
-def band_color(band: Band) -> tuple[int, int, int]:
-    return {
-        Band.CLOSE: (60, 60, 235),
-        Band.NEAR: (40, 170, 235),
-        Band.FAR: (120, 200, 120),
-    }[band]

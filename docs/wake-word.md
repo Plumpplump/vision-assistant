@@ -10,27 +10,49 @@ today, why, and the upgrade path to a proper keyword spotter.
 
 ```
 mic ─► Silero VAD (idle, ~1 ms / 32 ms chunk)
-        └─ speech detected ─► LiveEndpoint (0.7 s silence ends the utterance)
+        └─ speech detected ─► LiveEndpoint (0.9 s silence ends the utterance, 8 s cap)
                               └─► Parakeet 110M (0.1–0.4 s)
-                                   └─► strip wake phrase ─► intent ─► answer
+                                   └─► wake/command matching ─► intent ─► answer
 ```
 
+- **Hands-free is the default.** A recognised scene command (“what is in front
+  of me”, “is there a cup”, “describe it”, “find my keys”) is answered without a
+  wake phrase. Background speech that does not parse as one of those commands
+  is ignored, so the app does not say “sorry” to a conversation.
+- **Nearby-voice gate.** A bare hands-free command must pass two tests:
+  the inverse-square distance estimate from the user's calibrated level is
+  within `voice_max_distance_m` (default 1.5 m), and the utterance is at least
+  `voice_gate_snr_db` (default 6 dB) above the measured room noise. A
+  passer-by is usually farther and quieter, so the command is ignored. Settings
+  → “Only answer nearby voices”, “Ignore voices farther than”, “Voice must be
+  this far above room noise”, and “Use my last voice level” calibrate it. This
+  is a loudness estimate, **not** speaker recognition: a loud nearby TV or a
+  shout can still trigger a command, and the wake phrase is always accepted.
+  Until the first accepted command calibrates the reference, only the
+  room-noise test runs, so a quiet microphone is not rejected on the first try.
 - Wake phrase: **"Hey Vision"** (aliases in `domain/intents.py`:
   "hi vision", "okay vision", "hey assistant", …). Settings → Wake phrase.
+  Tolerant matching also accepts a clipped/inserted name (“hey shin”,
+  “hey sion”, “hey revision”) when it sits next to a greeting or starts the
+  utterance.
 - The phrase and the command can be in one breath:
   *"Hey Vision, is there a cup in front of me?"* → answers immediately.
-- Wake-only ("Hey Vision") plays a short rising earcon and opens a 8 s window;
+- Control commands (“stop”, “mute”, “help”) stay behind the wake phrase or a
+  follow-up window: a television saying “stop” must not silence path alerts.
+- Wake-only ("Hey Vision") plays a short rising earcon and opens an 8 s window;
   no spoken "Yes?" (speech would talk over the user).
 - After any answer a **6 s follow-up window** accepts a command without the
   wake word ("describe it", "where is it"). Background chatter in that window
   is ignored unless it parses as a known intent — no "sorry, didn't catch that".
-- While the assistant speaks, the wake loop is paused plus a 0.6 s tail so it
-  cannot wake on its own voice.
+- While the assistant speaks, the wake loop is paused until the client reports
+  playback **COMPLETED** (plus a 0.6 s tail), so it cannot wake on its own voice.
+  The last answer is also matched against the next transcript as an echo guard.
 - No audio is written to disk or sent anywhere; only the transcript of an
   utterance exists in memory.
 
-Measured on this laptop: wake detection ends 0.7 s after you stop speaking,
-Parakeet adds 0.1–0.4 s, so ~1 s from silence to answer.
+Measured on this laptop: wake detection ends 0.9 s after you stop speaking, and
+capture is capped at 8 s to stop long background speech becoming an ASR
+hallucination; Parakeet adds 0.1–0.4 s, so ~1 s from silence to answer.
 
 ## Alarm interference
 

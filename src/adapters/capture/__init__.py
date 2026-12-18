@@ -15,9 +15,16 @@ from pathlib import Path
 
 from .base import Frame, FrameSource, UnavailableSource
 from .demo_source import DemoSource
+from .flet_camera_source import FletCameraSource
 from .opencv_source import OpenCVSource
 
-__all__ = ["Frame", "FrameSource", "UnavailableSource", "create_source"]
+__all__ = [
+    "FletCameraSource",
+    "Frame",
+    "FrameSource",
+    "UnavailableSource",
+    "create_source",
+]
 
 
 def create_source(camera_index: int = 0) -> FrameSource:

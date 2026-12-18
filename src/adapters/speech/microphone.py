@@ -31,6 +31,8 @@ from typing import Protocol
 
 import numpy as np
 
+from .audio import AudioConditioner
+
 SAMPLE_RATE = 16000
 CHANNELS = 1
 POLL_SECONDS = 0.05
@@ -65,6 +67,9 @@ class FletAudioRecorderMicrophone:
         self.sample_rate = sample_rate
         self._recorder = None
         self._chunks = bytearray()
+        self._conditioner = AudioConditioner(self.sample_rate)
+        self._wav_rate: int | None = None
+        self._wav_channels: int | None = None
         self._error: str | None = None
         self._import_error: str | None = None
         # On macOS the `record` plugin's startStream() returns valid-length
@@ -109,7 +114,12 @@ class FletAudioRecorderMicrophone:
             ),
             channels=CHANNELS,
             sample_rate=self.sample_rate,
-            suppress_noise=True,
+            # `suppress_noise` on some platforms is a voice-call suppressor
+            # that dulls consonants (the package warns it can lower volume).
+            # Our own 90 Hz high-pass removes the rumble without touching the
+            # speech band. AGC stays on for quiet speakers; echo cancellation
+            # keeps the alert chime out of the transcript.
+            suppress_noise=False,
             cancel_echo=True,
             auto_gain=True,
         )
@@ -137,7 +147,10 @@ class FletAudioRecorderMicrophone:
             return np.zeros(0, dtype=np.float32)
         if len(data) % 2:
             data = data[:-1]
-        return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+        block = (
+            np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+        )
+        return self._conditioner.process(block)
 
     async def record(
         self,
@@ -163,6 +176,7 @@ class FletAudioRecorderMicrophone:
     ) -> np.ndarray:
         recorder = self._ensure_recorder()
         self._chunks.clear()
+        self._conditioner.reset()
         self._error = None
 
         try:
@@ -245,14 +259,59 @@ class FletAudioRecorderMicrophone:
             return None
 
     @staticmethod
-    def _to_float32(data: bytes) -> np.ndarray:
+    def _wav_format(path: Path) -> tuple[int, int, int] | None:
+        """Return (sample_rate, channels, bits) from a WAV header."""
+        try:
+            with path.open("rb") as handle:
+                if handle.read(4) != b"RIFF":
+                    return None
+                handle.seek(12)
+                while True:
+                    header = handle.read(8)
+                    if len(header) < 8:
+                        return None
+                    chunk_id = header[:4]
+                    chunk_size = struct.unpack("<I", header[4:])[0]
+                    if chunk_id == b"fmt ":
+                        data = handle.read(min(chunk_size, 40))
+                        if len(data) < 16:
+                            return None
+                        audio_format, channels, rate, _byte_rate, _align, bits = (
+                            struct.unpack("<HHIIHH", data[:16])
+                        )
+                        # 1 = PCM, 0xFFFE = WAVE_FORMAT_EXTENSIBLE
+                        if audio_format not in (1, 0xFFFE):
+                            return None
+                        return int(rate), int(channels), int(bits)
+                    handle.seek(chunk_size + (chunk_size & 1), 1)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _to_float32(data: bytes, channels: int = 1) -> np.ndarray:
         if len(data) < 2:
             return np.zeros(0, dtype=np.float32)
         usable = len(data) // 2 * 2
-        return (
+        samples = (
             np.frombuffer(data[:usable], dtype=np.int16).astype(np.float32)
             / 32768.0
         )
+        channels = max(1, int(channels))
+        if channels > 1:
+            frames = samples.size // channels
+            samples = samples[: frames * channels].reshape(frames, channels)
+            samples = samples.mean(axis=1)
+        return np.ascontiguousarray(samples, dtype=np.float32)
+
+    def _convert_to_16k(self, samples: np.ndarray) -> np.ndarray:
+        """Resample one WAV block to the 16 kHz ASR rate, if necessary."""
+        rate = self._wav_rate or self.sample_rate
+        if rate == self.sample_rate or samples.size == 0:
+            return samples
+        target = max(1, int(round(samples.size * self.sample_rate / rate)))
+        source = np.linspace(0.0, 1.0, samples.size, endpoint=False)
+        wanted = np.linspace(0.0, 1.0, target, endpoint=False)
+        return np.interp(wanted, source, samples).astype(np.float32)
 
     async def _record_file(
         self,
@@ -285,13 +344,20 @@ class FletAudioRecorderMicrophone:
         pending = bytearray()
         offset: int | None = None
         started_at = time.monotonic()
+        self._wav_rate = None
+        self._wav_channels = None
+        self._conditioner.reset()
 
         def consume() -> np.ndarray:
             nonlocal offset
-            if offset is None:
+            if offset is None or self._wav_rate is None:
                 offset = self._wav_data_offset(path)
                 if offset is None:
                     return np.zeros(0, dtype=np.float32)
+                fmt = self._wav_format(path)
+                if fmt is None:
+                    return np.zeros(0, dtype=np.float32)
+                self._wav_rate, self._wav_channels, _bits = fmt
             try:
                 size = path.stat().st_size
             except OSError:
@@ -303,12 +369,14 @@ class FletAudioRecorderMicrophone:
                 data = handle.read()
             offset += len(data)
             pending.extend(data)
-            usable = len(pending) // 2 * 2
+            frame_bytes = 2 * max(1, int(self._wav_channels or 1))
+            usable = len(pending) // frame_bytes * frame_bytes
             if usable == 0:
                 return np.zeros(0, dtype=np.float32)
-            block = self._to_float32(bytes(pending[:usable]))
+            block = self._to_float32(bytes(pending[:usable]), self._wav_channels or 1)
             del pending[:usable]
-            return block
+            block = self._convert_to_16k(block)
+            return self._conditioner.process(block)
 
         try:
             try:
@@ -374,6 +442,7 @@ class SoundDeviceMicrophone:
 
     def __init__(self, device: int | None = None) -> None:
         self._device = device
+        self._conditioner = AudioConditioner(SAMPLE_RATE)
         self._error: str | None = None
 
     def _sounddevice(self):
@@ -409,6 +478,7 @@ class SoundDeviceMicrophone:
         chunks: list[np.ndarray] = []
         max_blocks = max(1, int(max_seconds * SAMPLE_RATE / 1600))
         started_at = time.monotonic()
+        self._conditioner.reset()
         with module.InputStream(
             samplerate=SAMPLE_RATE,
             channels=1,
@@ -423,6 +493,7 @@ class SoundDeviceMicrophone:
                 if not data.size:
                     continue
                 block = np.asarray(data[:, 0], dtype=np.float32).copy()
+                block = self._conditioner.process(block)
                 chunks.append(block)
                 if endpoint is not None and endpoint.accept(block):
                     break

@@ -23,6 +23,7 @@ import onnxruntime as ort
 from tokenizers import Tokenizer
 
 from adapters.paths import model_path
+from domain.lexicon import clip_prompts
 
 MODEL_NAME = "mobileclip2-b"
 CONTEXT_LENGTH = 77
@@ -40,7 +41,6 @@ PROMPTS = (
 
 class ClipError(Exception):
     pass
-
 
 def _preprocess(image: np.ndarray | bytes, size: int = DEFAULT_IMAGE_SIZE) -> np.ndarray:
     if isinstance(image, bytes):
@@ -71,9 +71,11 @@ class ClipSearch:
         self,
         directory: str | Path | None = None,
         threshold: float = DEFAULT_THRESHOLD,
+        threads: int | None = None,
     ) -> None:
         self.directory = Path(directory) if directory else model_path(MODEL_NAME)
         self.threshold = threshold
+        self._threads = threads
         self._image: ort.InferenceSession | None = None
         self._text: ort.InferenceSession | None = None
         self._tokenizer: Tokenizer | None = None
@@ -102,7 +104,9 @@ class ClipSearch:
                 raise ClipError(self.error)
             options = ort.SessionOptions()
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            options.intra_op_num_threads = max(1, min(4, __import__("os").cpu_count() or 1))
+            options.intra_op_num_threads = self._threads or max(
+                1, min(4, __import__("os").cpu_count() or 1)
+            )
             self._image = ort.InferenceSession(
                 str(self.directory / "image.onnx"),
                 sess_options=options,
@@ -127,18 +131,46 @@ class ClipSearch:
         cached = self._text_cache.get(key)
         if cached is not None:
             return cached
-        self.load()
-        assert self._text is not None
-        vectors = []
-        for template in PROMPTS:
-            output = self._text.run(
-                None, {"input_ids": self._text_ids(template.format(target=key))}
-            )[0][0]
-            vectors.append(output)
-        features = np.mean(np.stack(vectors), axis=0)
-        features /= np.linalg.norm(features) or 1.0
+        prompts = clip_prompts(key) or tuple(
+            template.format(target=key) for template in PROMPTS
+        )
+        features = self.embed_prompts(prompts)
         self._text_cache[key] = features
         return features
+
+    def embed_prompt(self, prompt: str) -> np.ndarray:
+        """One prompt -> normalised text embedding (cached by prompt)."""
+        key = prompt.strip().lower()
+        cached = self._text_cache.get(key)
+        if cached is not None:
+            return cached
+        self.load()
+        assert self._text is not None
+        output = self._text.run(None, {"input_ids": self._text_ids(prompt)})[0][0]
+        features = self._normalise(output)
+        self._text_cache[key] = features
+        return features
+
+    def embed_prompts(self, prompts: tuple[str, ...]) -> np.ndarray:
+        """Average several prompt embeddings into one query vector."""
+        vectors = [self.embed_prompt(prompt) for prompt in prompts]
+        features = np.mean(np.stack(vectors), axis=0)
+        return self._normalise(features)
+
+    def embed_concepts(
+        self, prompts: dict[str, tuple[str, ...]]
+    ) -> dict[str, np.ndarray]:
+        """Precompute one query vector per concept (sign type, place, ...)."""
+        return {
+            key: self.embed_prompts(tuple(value))
+            for key, value in prompts.items()
+            if value
+        }
+
+    @staticmethod
+    def _normalise(features: np.ndarray) -> np.ndarray:
+        norm = float(np.linalg.norm(features))
+        return features / norm if norm else features
 
     def encode_image(self, image: np.ndarray | bytes) -> np.ndarray:
         self.load()
@@ -154,11 +186,25 @@ class ClipSearch:
     def score(self, image: np.ndarray | bytes, text_embedding: np.ndarray) -> float:
         return float(np.dot(self.encode_image(image), text_embedding))
 
+    def classify(
+        self, image: np.ndarray | bytes, embeddings: dict[str, np.ndarray]
+    ) -> list[tuple[str, float]]:
+        """Encode the image once, score every concept, best first."""
+        if not embeddings:
+            return []
+        features = self.encode_image(image)
+        scores = [
+            (key, float(np.dot(features, embedding)))
+            for key, embedding in embeddings.items()
+        ]
+        scores.sort(key=lambda item: item[1], reverse=True)
+        return scores
+
     def best_strip(
         self, image: np.ndarray, text_embedding: np.ndarray
     ) -> tuple[str, float]:
         """Score left/center/right thirds and return the best (position, score)."""
-        height, width = image.shape[:2]
+        _, width = image.shape[:2]
         third = max(1, width // 3)
         strips = {
             "left": image[:, : third + third // 4],

@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
+import os
+import time
 import traceback
 
 import flet as ft
 
+from adapters.capture import FletCameraSource
 from adapters.detection.preview import annotate_jpeg
 from adapters.models import available_backends
 from adapters.paths import model_path
@@ -23,7 +27,7 @@ from adapters.speech import (
     ParadeeTts,
     TtsError,
 )
-from app.assistant import Assistant
+from app.assistant import SAFETY_TEXT, Assistant
 from domain import AlertStyle, Settings, calibrate_scale
 
 from .audio import FletSpeaker
@@ -39,6 +43,19 @@ BLANK_PIXEL = base64.b64decode(
 )
 
 
+def preview_enabled_by_default() -> bool:
+    """Whether to stream annotated camera frames to the Flet client.
+
+    This is an opt-out switch, not a platform default: the preview is a
+    sighted-helper feature, and a client that cannot render the image updates
+    can run with ``VISIONASSIST_PREVIEW=0``.
+    """
+    override = os.getenv("VISIONASSIST_PREVIEW")
+    if override is None:
+        return True
+    return override.strip().lower() not in {"0", "false", "off", "no"}
+
+
 class VisionAssistApp:
     def __init__(self, page: ft.Page, settings: Settings | None = None) -> None:
         self.page = page
@@ -46,21 +63,62 @@ class VisionAssistApp:
         self.tts = ParadeeTts()
         self.speaker = FletSpeaker(page, self.tts)
         self.microphone = FletAudioRecorderMicrophone(page)
+        self.native_camera = None
+        source = None
+        if self._use_flet_camera(page):
+            try:
+                import flet_camera as fc
+            except Exception:  # pragma: no cover - extension missing
+                fc = None
+            if fc is not None:
+                self.native_camera = fc.Camera(preview_enabled=True)
+                source = FletCameraSource(page, self.native_camera)
         self.assistant = Assistant(
             speaker=self.speaker,
             settings=self.settings,
             tts=self.tts,
             microphone=self.microphone,
+            source=source,
         )
         self._last_frame = None
         self._last_snapshot: dict[str, object] = {}
         self._closed = False
+        self.preview_enabled = preview_enabled_by_default()
+        self.shake = None
+        self.barometer = None
+        self.accelerometer = None
+        self.gyroscope = None
+        self.magnetometer = None
+        self._accel: tuple[float, float, float] | None = None
+        self._mag: tuple[float, float, float] | None = None
+        self._gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._last_altitude_m: float | None = None
+        # IMU samples are collected on the event loop and classified off it.
+        self._motion_samples: list[tuple[float, ...]] = []
+        self._settings_open = False
+        self._settings_dialog: ft.AlertDialog | None = None
+        # The dialog applies geometry/preset/calibration changes live. Keep the
+        # settings from the moment it opened so Cancel can put them back.
+        self._settings_snapshot: Settings | None = None
+        self._settings_saved = False
+        # Accessibility values that were used to build the current page; a
+        # change means the whole layout must be rebuilt, not just repainted.
+        self._ui_scale = self.settings.ui_scale
+        self._high_contrast = self.settings.high_contrast
 
         self._build_controls()
         self._build_layout()
         self.assistant.add_listener(self._refresh_status)
 
     # ------------------------------------------------------------------ layout
+
+    def _sz(self, size: float) -> float:
+        """Font size with the user's accessibility scale applied."""
+        return round(float(size) * max(1.0, float(self.settings.ui_scale)), 1)
+
+    def _muted(self, color: str) -> str:
+        """Secondary text colour; black when high contrast is requested."""
+        return ft.Colors.BLACK if self.settings.high_contrast else color
 
     def _build_controls(self) -> None:
         self.preview_image = ft.Image(
@@ -75,7 +133,7 @@ class VisionAssistApp:
         )
         self.placeholder_text = ft.Text(
             "Starting camera…",
-            size=16,
+            size=self._sz(16),
             color=ft.Colors.BLUE_GREY_100,
             text_align=ft.TextAlign.CENTER,
         )
@@ -102,39 +160,86 @@ class VisionAssistApp:
                 # EXPAND + Image(fit=CONTAIN) keeps the frame centred with equal
                 # letterbox bars instead of pinning it to the top-left corner.
                 fit=ft.StackFit.EXPAND,
-                controls=[self.placeholder, self.preview_image],
+                controls=[
+                    self.placeholder,
+                    *(
+                        [self.native_camera]
+                        if getattr(self, "native_camera", None) is not None
+                        else []
+                    ),
+                    self.preview_image,
+                ],
             ),
         )
 
         self.status_text = ft.Text(
-            "starting", key="status", size=13, color=ft.Colors.BLUE_GREY_600
+            "starting",
+            key="status",
+            size=self._sz(14),
+            color=self._muted(ft.Colors.BLUE_GREY_700),
         )
         self.camera_text = ft.Text(
-            "camera —", key="camera", size=13, color=ft.Colors.BLUE_GREY_600
+            "camera —",
+            key="camera",
+            size=self._sz(13),
+            color=self._muted(ft.Colors.BLUE_GREY_600),
         )
         self.detection_text = ft.Text(
-            "0 objects", key="detections", size=13, color=ft.Colors.BLUE_GREY_600
+            "0 objects",
+            key="detections",
+            size=self._sz(13),
+            color=self._muted(ft.Colors.BLUE_GREY_600),
+        )
+        self.mode_text = ft.Text(
+            "Ready",
+            key="mode",
+            size=self._sz(19),
+            weight=ft.FontWeight.W_700,
+            color=ft.Colors.BLUE_GREY_900 if not self.settings.high_contrast else ft.Colors.BLACK,
         )
         self.hazard_text = ft.Text(
             "path clear",
             key="hazard",
-            size=15,
-            weight=ft.FontWeight.W_600,
-            color=ft.Colors.GREEN_700,
+            size=self._sz(16),
+            weight=ft.FontWeight.W_700,
+            color=ft.Colors.GREEN_800
+            if self.settings.high_contrast
+            else ft.Colors.GREEN_700,
         )
         self.model_text = ft.Text(
-            "", key="model", size=12, color=ft.Colors.BLUE_GREY_500
+            "",
+            key="model",
+            size=self._sz(12),
+            color=self._muted(ft.Colors.BLUE_GREY_500),
+        )
+        self.settings_error_text = ft.Text(
+            "",
+            key="settings_error",
+            size=self._sz(13),
+            color=ft.Colors.RED_900,
+            visible=False,
         )
         self.heard_text = ft.Text(
-            "Heard: —", key="heard", size=13, color=ft.Colors.BLUE_GREY_600
+            "Heard: —",
+            key="heard",
+            size=self._sz(14),
+            color=self._muted(ft.Colors.BLUE_GREY_700),
+        )
+        self.voice_level_text = ft.Text(
+            "Voice level: speak to measure",
+            key="voice_level",
+            size=self._sz(13),
+            color=self._muted(ft.Colors.BLUE_GREY_600),
         )
         self.answer_text = ft.Text(
             "Ask me what is in front of you.",
             key="answer",
-            size=20,
+            size=self._sz(22),
             selectable=True,
-            weight=ft.FontWeight.W_500,
-            color=ft.Colors.BLUE_GREY_900,
+            weight=ft.FontWeight.W_600,
+            color=ft.Colors.BLACK
+            if self.settings.high_contrast
+            else ft.Colors.BLUE_GREY_900,
         )
 
         self.command = ft.TextField(
@@ -147,6 +252,7 @@ class VisionAssistApp:
         self.send_button = ft.IconButton(
             key="send",
             icon=ft.Icons.SEND,
+            icon_size=self._sz(22),
             tooltip="Send command",
             on_click=self._on_send,
         )
@@ -154,6 +260,8 @@ class VisionAssistApp:
             key="talk",
             content="Talk",
             icon=ft.Icons.MIC,
+            height=self._sz(50),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(16))),
             on_click=self._on_talk,
             tooltip="Tap once, speak, then pause (or shake the phone)",
         )
@@ -161,37 +269,75 @@ class VisionAssistApp:
             key="ask_scene",
             content="What's in front?",
             icon=ft.Icons.HEARING,
+            height=self._sz(44),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_scene,
         )
         self.describe_button = ft.OutlinedButton(
             key="ask_describe",
             content="Describe it",
             icon=ft.Icons.SEARCH,
+            height=self._sz(44),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_describe,
         )
         self.stop_button = ft.OutlinedButton(
             key="ask_stop",
             content="Stop",
             icon=ft.Icons.STOP,
+            height=self._sz(44),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_stop,
+        )
+        self.sign_button = ft.OutlinedButton(
+            key="ask_sign",
+            content="Read sign",
+            icon=ft.Icons.SIGNPOST,
+            height=self._sz(44),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
+            on_click=self._ask_sign,
+            tooltip="Read the sign in front of you",
+        )
+        self.bus_button = ft.OutlinedButton(
+            key="ask_bus",
+            content="Bus stop?",
+            icon=ft.Icons.DIRECTIONS_BUS,
+            height=self._sz(44),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
+            on_click=self._ask_bus,
+        )
+        self.exit_button = ft.OutlinedButton(
+            key="ask_exit",
+            content="Where's the exit?",
+            icon=ft.Icons.EXIT_TO_APP,
+            height=self._sz(44),
+            style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
+            on_click=self._ask_exit,
         )
 
         self.mute_button = ft.IconButton(
             key="mute",
             icon=ft.Icons.VOLUME_UP if self.settings.alerts_enabled else ft.Icons.VOLUME_OFF,
+            icon_size=self._sz(24),
             tooltip="Mute / unmute path alerts",
             on_click=self._toggle_mute,
         )
         self.settings_button = ft.IconButton(
             key="settings",
             icon=ft.Icons.SETTINGS,
+            icon_size=self._sz(24),
             tooltip="Settings",
             on_click=self._open_settings,
         )
 
     def _sidebar(self) -> ft.Control:
+        self.hint_text = ft.Text(
+            "",
+            size=self._sz(12),
+            color=self._muted(ft.Colors.BLUE_GREY_500),
+        )
         return ft.Container(
-            width=PANEL_WIDTH,
+            width=int(PANEL_WIDTH * min(max(1.0, self.settings.ui_scale), 1.5)),
             content=ft.Column(
                 spacing=12,
                 scroll=ft.ScrollMode.AUTO,
@@ -199,10 +345,13 @@ class VisionAssistApp:
                     self._card(
                         "Status",
                         [
+                            self.mode_text,
                             self.status_text,
                             ft.Row([self.camera_text, self.detection_text], spacing=16),
                             self.hazard_text,
                             self.heard_text,
+                            self.voice_level_text,
+                            self.settings_error_text,
                             self.model_text,
                         ],
                     ),
@@ -220,14 +369,12 @@ class VisionAssistApp:
                                 wrap=True,
                                 spacing=8,
                             ),
-                            ft.Text(
-                                f"Say \"{self.settings.wake_word}\" to start, or "
-                                "tap Talk and speak. Recording stops when you "
-                                "pause; a follow-up question needs no wake word. "
-                                "Typing is the fallback without a microphone.",
-                                size=11,
-                                color=ft.Colors.BLUE_GREY_400,
+                            ft.Row(
+                                [self.sign_button, self.bus_button, self.exit_button],
+                                wrap=True,
+                                spacing=8,
                             ),
+                            self.hint_text,
                         ],
                     ),
                     self._card("Alert legend", [self._legend()]),
@@ -240,24 +387,56 @@ class VisionAssistApp:
             return ft.Row(
                 spacing=8,
                 controls=[
-                    ft.Container(width=12, height=12, bgcolor=color, border_radius=6),
-                    ft.Text(text, size=12, color=ft.Colors.BLUE_GREY_600),
+                    ft.Container(width=14, height=14, bgcolor=color, border_radius=7),
+                    ft.Text(
+                        text,
+                        size=self._sz(13),
+                        color=self._muted(ft.Colors.BLUE_GREY_800),
+                    ),
                 ],
             )
 
+        close = float(self.settings.alert_close_m)
+        near = float(self.settings.alert_near_m)
+        status = (
+            []
+            if self.settings.alerts_enabled
+            else [
+                ft.Text(
+                    "Path alerts are off. Use the speaker button in the "
+                    "title bar or Settings to turn them on.",
+                    size=self._sz(13),
+                    weight=ft.FontWeight.W_700,
+                    color=self._muted(ft.Colors.BLUE_GREY_700),
+                )
+            ]
+        )
         return ft.Column(
             spacing=6,
             controls=[
-                dot(ft.Colors.RED_500, "under 0.6 m — quick chime + haptic"),
-                dot(ft.Colors.AMBER_600, "0.6–1.0 m — one quiet chime"),
-                dot(ft.Colors.GREEN_500, "beyond 1.0 m — silent"),
+                *status,
+                dot(
+                    ft.Colors.RED_500,
+                    f"under {close:.1f} m — quick chime + haptic",
+                ),
+                dot(
+                    ft.Colors.AMBER_600,
+                    f"{close:.1f}–{near:.1f} m — one quiet chime",
+                ),
+                dot(ft.Colors.GREEN_500, f"beyond {near:.1f} m — silent"),
                 ft.Text(
                     "Distances come from camera height and tilt — adjust both "
                     "in Settings until the metre readout matches your floor. "
                     "Quiet by default; short ticks, haptics or a spoken "
                     "\"Careful\" are available instead.",
-                    size=11,
-                    color=ft.Colors.BLUE_GREY_400,
+                    size=self._sz(12),
+                    color=self._muted(ft.Colors.BLUE_GREY_500),
+                ),
+                ft.Text(
+                    SAFETY_TEXT + " Keep using your primary mobility aid.",
+                    size=self._sz(13),
+                    weight=ft.FontWeight.W_700,
+                    color=ft.Colors.RED_900,
                 ),
             ],
         )
@@ -267,15 +446,19 @@ class VisionAssistApp:
             padding=14,
             border_radius=CARD_RADIUS,
             bgcolor=ft.Colors.WHITE,
-            border=ft.Border.all(1, ft.Colors.BLUE_GREY_100),
+            border=(
+                ft.Border.all(2, ft.Colors.BLACK)
+                if self.settings.high_contrast
+                else ft.Border.all(1, ft.Colors.BLUE_GREY_100)
+            ),
             content=ft.Column(
                 spacing=8,
                 controls=[
                     ft.Text(
                         title.upper(),
-                        size=11,
+                        size=self._sz(12),
                         weight=ft.FontWeight.W_700,
-                        color=ft.Colors.BLUE_GREY_400,
+                        color=self._muted(ft.Colors.BLUE_GREY_500),
                     ),
                     *controls,
                 ],
@@ -287,6 +470,9 @@ class VisionAssistApp:
         page.title = "VisionAssist"
         page.theme_mode = ft.ThemeMode.LIGHT
         page.padding = 0
+        page.bgcolor = (
+            ft.Colors.WHITE if self.settings.high_contrast else ft.Colors.BLUE_GREY_50
+        )
         page.window.width = 1180
         page.window.height = 840
         page.window.min_width = 720
@@ -295,17 +481,26 @@ class VisionAssistApp:
             title=ft.Row(
                 spacing=10,
                 controls=[
-                    ft.Icon(ft.Icons.ACCESSIBILITY_NEW, color=ft.Colors.BLUE_GREY_900),
+                    ft.Icon(
+                        ft.Icons.ACCESSIBILITY_NEW,
+                        color=ft.Colors.BLACK
+                        if self.settings.high_contrast
+                        else ft.Colors.BLUE_GREY_900,
+                    ),
                     ft.Text(
                         "VisionAssist",
-                        size=20,
+                        size=self._sz(21),
                         weight=ft.FontWeight.W_700,
-                        color=ft.Colors.BLUE_GREY_900,
+                        color=ft.Colors.BLACK
+                        if self.settings.high_contrast
+                        else ft.Colors.BLUE_GREY_900,
                     ),
                 ],
             ),
             bgcolor=ft.Colors.WHITE,
-            color=ft.Colors.BLUE_GREY_900,
+            color=ft.Colors.BLACK
+            if self.settings.high_contrast
+            else ft.Colors.BLUE_GREY_900,
             elevation=1,
             actions=[self.mute_button, self.settings_button],
         )
@@ -314,7 +509,11 @@ class VisionAssistApp:
                 expand=True,
                 content=ft.Container(
                     padding=16,
-                    bgcolor=ft.Colors.BLUE_GREY_50,
+                    bgcolor=(
+                        ft.Colors.WHITE
+                        if self.settings.high_contrast
+                        else ft.Colors.BLUE_GREY_50
+                    ),
                     content=ft.Row(
                         expand=True,
                         spacing=16,
@@ -326,16 +525,98 @@ class VisionAssistApp:
 
     # ---------------------------------------------------------------- lifecycle
 
+    def _rebuild_ui(self) -> None:
+        """Rebuild after a text-size/contrast change; sizes are baked in."""
+        self._ui_scale = self.settings.ui_scale
+        self._high_contrast = self.settings.high_contrast
+        self._last_frame = None
+        self._last_snapshot = {}
+        self.page.controls.clear()
+        self._build_controls()
+        self._build_layout()
+        self._refresh_status()
+        self.page.update()
+
+    @staticmethod
+    def _shake_supported(page: ft.Page) -> bool:
+        """ShakeDetector only exists on Android, iOS and the web client."""
+        if bool(getattr(page, "web", False)):
+            return True
+        platform = getattr(page, "platform", None)
+        check = getattr(platform, "is_mobile", None)
+        return bool(check()) if callable(check) else False
+
+    @staticmethod
+    def _use_flet_camera(page: ft.Page) -> bool:
+        """Use the platform camera plugin on Android/iOS, not OpenCV."""
+        if bool(getattr(page, "web", False)):
+            return False
+        return getattr(page, "platform", None) in {
+            ft.PagePlatform.ANDROID,
+            ft.PagePlatform.IOS,
+        }
+
     def mount(self) -> None:
         self.page.on_disconnect = self._on_disconnect
+        self.page.on_error = self._on_page_error
+        self.page.on_close = self._on_page_close
         # Hands-free fallback for phone use: shake instead of finding a button.
-        self.shake = ft.ShakeDetector(on_shake=self._on_shake)
-        self.page.services.append(self.shake)
-        self.page.update()
+        # ShakeDetector raises during construction on desktop, so create it only
+        # where the service exists. Talk, typed commands and wake still work.
+        self.shake = None
+        if self._shake_supported(self.page):
+            self.shake = ft.ShakeDetector(on_shake=self._on_shake)
+            self.page.services.append(self.shake)
+            self.page.update()
+        # Floor context for route advice. The barometer is mobile/web only;
+        # desktop keeps the last floor unknown, so the app says nothing rather
+        # than guessing. The first street-level reading becomes the baseline.
+        self.barometer = None
+        if self._shake_supported(self.page):
+            try:
+                self.barometer = ft.Barometer(interval=ft.Duration(seconds=2))
+                self.barometer.on_reading = self._on_barometer
+                self.page.services.append(self.barometer)
+                self.page.update()
+            except Exception:
+                self.barometer = None
+        # IMU for the TinyHAR/rule vertical-motion pipeline. 20 ms is 50 Hz;
+        # the window buffer decides when a prediction is due, so a slower
+        # device simply emits fewer samples.
+        self.accelerometer = None
+        self.gyroscope = None
+        if self._shake_supported(self.page):
+            try:
+                self.accelerometer = ft.Accelerometer(
+                    interval=ft.Duration(milliseconds=20),
+                    on_reading=self._on_accelerometer,
+                )
+                self.page.services.append(self.accelerometer)
+            except Exception:
+                self.accelerometer = None
+            try:
+                self.gyroscope = ft.Gyroscope(
+                    interval=ft.Duration(milliseconds=20),
+                    on_reading=self._on_gyroscope,
+                )
+                self.page.services.append(self.gyroscope)
+            except Exception:
+                self.gyroscope = None
+            try:
+                self.magnetometer = ft.Magnetometer(
+                    interval=ft.Duration(milliseconds=100),
+                    on_reading=self._on_magnetometer,
+                )
+                self.page.services.append(self.magnetometer)
+            except Exception:
+                self.magnetometer = None
+            self.page.update()
         self.page.run_task(self.assistant.start)
         self.page.run_task(self._preview_loop)
+        self.page.run_task(self._motion_loop)
 
     def _on_disconnect(self, event: object) -> None:
+        print("[ui] client disconnected", flush=True)
         self._closed = True
         try:
             # Cancel the perception/wake tasks and close the microphone too;
@@ -348,8 +629,41 @@ class VisionAssistApp:
             except Exception:
                 pass
 
+    def _on_page_error(self, event: object) -> None:
+        """Log a client-side error instead of silently showing a loading screen."""
+        data = getattr(event, "data", event)
+        print(f"[ui] page error: {data}", flush=True)
+
+    def _on_page_close(self, event: object) -> None:
+        print("[ui] page closed", flush=True)
+
     async def _preview_loop(self) -> None:
+        if getattr(self, "native_camera", None) is not None:
+            # The platform camera control renders its own live preview. Keep
+            # the annotated ft.Image out of the way and only refresh status.
+            self.preview_image.visible = False
+            while not self._closed:
+                if not self._settings_open:
+                    self._refresh_status()
+                await asyncio.sleep(0.2)
+            return
+        if not getattr(self, "preview_enabled", True):
+            self.placeholder_text.value = (
+                "Preview is off. Set VISIONASSIST_PREVIEW=1 to stream it."
+            )
+            self.preview_image.visible = False
+            self.placeholder.visible = True
+            while not self._closed:
+                if not self._settings_open:
+                    self._refresh_status()
+                await asyncio.sleep(0.5)
+            return
         while not self._closed:
+            if self._settings_open:
+                # Keep capturing (the assistant owns the camera) but do not
+                # push page patches over the settings dialog.
+                await asyncio.sleep(PREVIEW_INTERVAL)
+                continue
             frame = self.assistant.source.latest()
             if (
                 frame is not None
@@ -379,6 +693,8 @@ class VisionAssistApp:
     # ------------------------------------------------------------------ status
 
     def _refresh_status(self) -> None:
+        if self._settings_open:
+            return
         snapshot = self.assistant.snapshot()
         if snapshot == self._last_snapshot:
             return
@@ -387,23 +703,117 @@ class VisionAssistApp:
         self.status_text.value = str(snapshot["status"])
         nearest = str(snapshot["nearest"])
         self.hazard_text.value = nearest or "path clear"
-        self.hazard_text.color = (
-            ft.Colors.RED_600
-            if "close" in nearest
-            else ft.Colors.AMBER_700
-            if nearest
-            else ft.Colors.GREEN_700
+        if self.settings.high_contrast:
+            self.hazard_text.color = (
+                ft.Colors.RED_900
+                if "close" in nearest
+                else ft.Colors.ORANGE_900
+                if nearest
+                else ft.Colors.GREEN_900
+            )
+        else:
+            self.hazard_text.color = (
+                ft.Colors.RED_600
+                if "close" in nearest
+                else ft.Colors.AMBER_700
+                if nearest
+                else ft.Colors.GREEN_700
+            )
+        self.detection_text.value = (
+            f"{snapshot['detections']} objects · {snapshot.get('moving', 0)} moving"
         )
-        self.detection_text.value = f"{snapshot['detections']} objects"
         fps = float(snapshot["fps"] or 0.0)
         source = self.assistant.source
         self.camera_text.value = f"{source.name} · {fps:.1f} fps"
         self.answer_text.value = str(snapshot["answer"] or "Ask me what is in front of you.")
         heard = str(snapshot.get("heard") or "")
-        self.heard_text.value = f"Heard: {heard}" if heard else "Heard: —"
+        repair = str(snapshot.get("repair") or "")
+        if heard and repair:
+            self.heard_text.value = f"Heard: {heard} (corrected {repair})"
+        else:
+            self.heard_text.value = f"Heard: {heard}" if heard else "Heard: —"
+        voice_db = snapshot.get("voice_db")
+        noise_db = snapshot.get("noise_db")
+        if voice_db is None:
+            self.voice_level_text.value = "Voice level: speak to measure"
+            self.voice_level_text.color = self._muted(ft.Colors.BLUE_GREY_600)
+        else:
+            distance = snapshot.get("voice_distance_m")
+            near = bool(snapshot.get("voice_near", True))
+            suffix = (
+                "gate off"
+                if not self.assistant.settings.voice_gate_enabled
+                else "nearby"
+                if near
+                else "too far/quiet for hands-free"
+            )
+            if distance is not None:
+                suffix += f", ~{float(distance):.1f} m"
+            room = (
+                f" · room {float(noise_db):.0f} dB"
+                if noise_db is not None
+                else ""
+            )
+            self.voice_level_text.value = (
+                f"Voice {float(voice_db):.0f} dB{room} · {suffix}"
+            )
+            if near:
+                self.voice_level_text.color = (
+                    ft.Colors.GREEN_900
+                    if self.settings.high_contrast
+                    else ft.Colors.GREEN_700
+                )
+            else:
+                self.voice_level_text.color = (
+                    ft.Colors.ORANGE_900
+                    if self.settings.high_contrast
+                    else ft.Colors.AMBER_800
+                )
         listening = bool(snapshot.get("listening"))
         self.talk_button.content = "Listening… tap to stop" if listening else "Talk"
         self.talk_button.icon = ft.Icons.STOP if listening else ft.Icons.MIC
+
+        wake_word = str(snapshot.get("wake") or "")
+        wake_active = bool(snapshot.get("wake_active"))
+        hands_free = bool(snapshot.get("hands_free"))
+        speaking = bool(snapshot.get("speaking"))
+        self.mode_text.value = (
+            "Listening now — speak"
+            if listening
+            else "Answering — tap Stop to interrupt"
+            if speaking
+            else "Listening hands-free — just ask"
+            if wake_active and hands_free
+            else f"Say “{wake_word}”"
+            if wake_active
+            else "Tap Talk or type"
+        )
+        self.mode_text.color = (
+            ft.Colors.BLACK
+            if self.settings.high_contrast
+            else ft.Colors.BLUE_GREY_900
+        )
+        if wake_active and hands_free:
+            self.hint_text.value = (
+                f"Hands-free is on: just ask a question. Try “what does the "
+                f"sign say”, “is this a bus stop” or “where is exit B”. You can "
+                f"also say “{wake_word}”. Tap Talk, shake the phone, or type as "
+                "a fallback. Recording stops when you pause."
+            )
+        elif wake_active:
+            self.hint_text.value = (
+                f"Say “{wake_word}” to start, or tap Talk and speak. Ask about "
+                "a sign, a bus stop or an exit. Recording stops when you pause. "
+                "Typing is the fallback without a microphone."
+            )
+        else:
+            self.hint_text.value = (
+                "Always-listen is off. Tap Talk, shake the phone, or type a "
+                "command."
+            )
+        error = str(snapshot.get("settings_error") or "")
+        self.settings_error_text.value = error
+        self.settings_error_text.visible = bool(error)
 
         parts = [f"detector: {self.assistant.detector.name}"]
         parts.append(f"describer: {self.assistant.describer.name}")
@@ -412,11 +822,15 @@ class VisionAssistApp:
         parts.append(f"mic: {self.assistant.microphone.name}")
         parts.append(f"warn ≤{float(snapshot.get('warn', 1.0)):.1f} m")
         parts.append(f"dist ×{self.assistant.settings.distance_scale:.2f}")
+        parts.append(f"fov {self.assistant.settings.camera_hfov_deg:.0f}°")
         if self.assistant.settings.surface_height_m > 0:
             parts.append(f"surface {self.assistant.settings.surface_height_m:.2f} m")
-        wake_word = str(snapshot.get("wake") or "")
-        if wake_word:
-            parts.append(f"wake: \"{wake_word}\"")
+        if wake_active:
+            parts.append(
+                "hands-free" if hands_free else f"wake: \"{wake_word}\""
+            )
+        else:
+            parts.append("always-listen: off")
         if self.tts.error is None:
             parts.append("voice: paradee")
         else:
@@ -441,14 +855,94 @@ class VisionAssistApp:
         if not self.assistant.listening:
             await self.assistant.listen()
 
+    def _on_barometer(self, event: ft.BarometerReadingEvent) -> None:
+        try:
+            pressure = float(event.pressure)
+        except (AttributeError, TypeError, ValueError):
+            return
+        state = self.assistant.set_pressure(pressure)
+        self._last_altitude_m = state.altitude_m
+
+    def _on_accelerometer(self, event: ft.AccelerometerReadingEvent) -> None:
+        try:
+            self._accel = (float(event.x), float(event.y), float(event.z))
+        except (AttributeError, TypeError, ValueError):
+            return
+        if self._mag is not None:
+            mx, my, mz = self._mag
+            self.assistant.add_magnetometer(
+                mx, my, mz, self._accel[0], self._accel[1], self._accel[2]
+            )
+        gx, gy, gz = self._gyro
+        # Collect only; _motion_loop classifies in a worker thread so ONNX
+        # never runs on the Flet event loop.
+        self._motion_samples.append(
+            (
+                self._accel[0],
+                self._accel[1],
+                self._accel[2],
+                gx,
+                gy,
+                gz,
+                self._last_altitude_m
+                if self._last_altitude_m is not None
+                else 0.0,
+                time.monotonic(),
+            )
+        )
+        if len(self._motion_samples) > 500:
+            del self._motion_samples[:-500]
+
+    def _on_gyroscope(self, event: ft.GyroscopeReadingEvent) -> None:
+        try:
+            self._gyro = (float(event.x), float(event.y), float(event.z))
+        except (AttributeError, TypeError, ValueError):
+            return
+
+    def _on_magnetometer(self, event: ft.MagnetometerReadingEvent) -> None:
+        try:
+            self._mag = (float(event.x), float(event.y), float(event.z))
+        except (AttributeError, TypeError, ValueError):
+            return
+
+    async def _motion_loop(self) -> None:
+        while not self._closed:
+            await asyncio.sleep(0.5)
+            if not self._motion_samples:
+                continue
+            samples = self._motion_samples
+            self._motion_samples = []
+            try:
+                _prediction, steps = await asyncio.to_thread(
+                    self.assistant.process_motion_samples, samples
+                )
+                if steps and not self.assistant.settings.nav_simulate_walk:
+                    self.assistant.advance_steps(steps)
+            except Exception:
+                traceback.print_exc()
+
     async def _ask_scene(self, event: ft.Event[ft.Control]) -> None:
         await self.assistant.ask("what is in front of me")
 
     async def _ask_describe(self, event: ft.Event[ft.Control]) -> None:
         await self.assistant.ask("describe it")
 
+    async def _ask_sign(self, event: ft.Event[ft.Control]) -> None:
+        await self.assistant.ask("what does the sign say")
+
+    async def _ask_bus(self, event: ft.Event[ft.Control]) -> None:
+        await self.assistant.ask("is this a bus stop")
+
+    async def _ask_exit(self, event: ft.Event[ft.Control]) -> None:
+        await self.assistant.ask("where is the exit")
+
     async def _ask_stop(self, event: ft.Event[ft.Control]) -> None:
+        self.stop_button.content = "Stopped"
+        self.page.update()
         await self.assistant.ask("stop")
+        await asyncio.sleep(1.0)
+        self.stop_button.content = "Stop"
+        self.page.update()
 
     async def _on_send(self, event: ft.Event[ft.Control]) -> None:
         text = (self.command.value or "").strip()
@@ -480,11 +974,78 @@ class VisionAssistApp:
         ]
 
     def _open_settings(self, event: ft.Event[ft.Control]) -> None:
-        self.page.show_dialog(self._build_settings_dialog())
+        if self._settings_open:
+            return
+        # The perception loop refreshes the page at camera rate. Stop those
+        # patches while the dialog is open so a slider/switch cannot be
+        # overwritten by a stale server-side value mid-edit.
+        self._settings_snapshot = copy.deepcopy(self.settings)
+        self._settings_saved = False
+        dialog = self._build_settings_dialog()
+        self._settings_dialog = dialog
+        self._settings_open = True
+        self.assistant.pause_wake()
+        try:
+            self.page.show_dialog(dialog)
+        except Exception:
+            self._settings_open = False
+            self._settings_dialog = None
+            self._settings_snapshot = None
+            self.assistant.resume_wake()
+            raise
+
+    def _close_settings_dialog(self) -> None:
+        """Close only the settings dialog, never a SnackBar above it."""
+        self.assistant.resume_wake()
+        dialog = getattr(self, "_settings_dialog", None)
+        if dialog is None:
+            self.page.pop_dialog()
+            return
+        dialog.open = False
+        dialog.update()
+        self._settings_dialog = None
+
+    def _restore_settings_snapshot(self) -> None:
+        """Undo live-applied changes when the dialog is cancelled."""
+        snapshot = getattr(self, "_settings_snapshot", None)
+        if snapshot is None:
+            return
+        self.settings = self.assistant.apply_settings(snapshot)
+        self._settings_snapshot = None
+
+    def _mark_settings_closed(self, event: object = None) -> None:
+        if not getattr(self, "_settings_saved", False):
+            self._restore_settings_snapshot()
+        self._settings_open = False
+        self._settings_dialog = None
+        self.assistant.resume_wake()
+        if (
+            self.settings.ui_scale != self._ui_scale
+            or self.settings.high_contrast != self._high_contrast
+        ):
+            self._rebuild_ui()
+            return
+        self._refresh_status()
+        try:
+            self.page.update()
+        except Exception:  # pragma: no cover - page already gone
+            pass
+
+    def _cancel_settings(self, event: ft.Event[ft.Control]) -> None:
+        self._close_settings_dialog()
+        self._mark_settings_closed()
 
     def _build_settings_dialog(self) -> ft.AlertDialog:
         """Constructed separately so tests can validate it without a page."""
         settings = self.settings
+
+        def sw(key: str, label: str, value: bool) -> ft.Switch:
+            return ft.Switch(
+                key=key,
+                label=label,
+                value=value,
+                label_text_style=ft.TextStyle(size=self._sz(14)),
+            )
 
         confidence = ft.Slider(
             key="set_confidence",
@@ -502,6 +1063,17 @@ class VisionAssistApp:
             value=settings.min_size_ratio,
             label="{value}",
         )
+        ui_scale = ft.Slider(
+            key="set_ui_scale",
+            min=1.0,
+            max=1.8,
+            divisions=8,
+            value=settings.ui_scale,
+            label="{value}×",
+        )
+        high_contrast = sw(
+            "set_high_contrast", "High contrast", settings.high_contrast
+        )
         camera_height = ft.Slider(
             key="set_camera_height",
             min=0.4,
@@ -516,6 +1088,14 @@ class VisionAssistApp:
             max=45.0,
             divisions=45,
             value=settings.camera_pitch_deg,
+            label="{value}°",
+        )
+        camera_hfov = ft.Slider(
+            key="set_camera_hfov",
+            min=40.0,
+            max=100.0,
+            divisions=60,
+            value=settings.camera_hfov_deg,
             label="{value}°",
         )
         surface_height = ft.Slider(
@@ -549,7 +1129,7 @@ class VisionAssistApp:
             camera_height.value = 1.1
             surface_height.value = 0.75
             distance_scale.value = 1.0
-            self.assistant.apply_settings(settings)
+            self.settings = self.assistant.apply_settings(settings)
             estimate_text.value = "Laptop preset: 1.1 m camera, 0.75 m desk."
             self.page.update()
 
@@ -560,7 +1140,7 @@ class VisionAssistApp:
             camera_height.value = 1.0
             surface_height.value = 0.0
             distance_scale.value = 1.0
-            self.assistant.apply_settings(settings)
+            self.settings = self.assistant.apply_settings(settings)
             estimate_text.value = "Wearable preset: floor geometry, scale 1.0."
             self.page.update()
 
@@ -568,6 +1148,9 @@ class VisionAssistApp:
             """Live-apply the geometry sliders; no Save required."""
             settings.camera_height_m = float(camera_height.value or settings.camera_height_m)
             settings.camera_pitch_deg = float(camera_pitch.value or settings.camera_pitch_deg)
+            settings.camera_hfov_deg = float(
+                camera_hfov.value or settings.camera_hfov_deg
+            )
             settings.surface_height_m = float(
                 surface_height.value
                 if surface_height.value is not None
@@ -579,7 +1162,7 @@ class VisionAssistApp:
                 clip_threshold.value or settings.clip_threshold
             )
             settings.alert_close_m = float(alert_close.value or settings.alert_close_m)
-            self.assistant.apply_settings(settings)
+            self.settings = self.assistant.apply_settings(settings)
             measured = self.assistant.nearest_distance()
             estimate_text.value = (
                 f"Current estimate: {measured:.2f} m"
@@ -593,7 +1176,7 @@ class VisionAssistApp:
             settings.alert_near_m = 1.0
             alert_close.value = 0.6
             alert_near.value = 1.0
-            self.assistant.apply_settings(settings)
+            self.settings = self.assistant.apply_settings(settings)
             self.page.update()
 
         distance_scale = ft.Slider(
@@ -643,7 +1226,7 @@ class VisionAssistApp:
                 self.page.update()
                 return
             settings.distance_scale = scale
-            self.assistant.apply_settings(settings)
+            self.settings = self.assistant.apply_settings(settings)
             distance_scale.value = scale
             before = measured
             after = self.assistant.nearest_distance()
@@ -702,18 +1285,118 @@ class VisionAssistApp:
                 ],
             ],
         )
-        wake = ft.Switch(
-            key="set_wake", label="Wake word", value=settings.wake_enabled
-        )
+        wake = sw("set_wake", "Always listen for speech", settings.wake_enabled)
         wake_word = ft.TextField(
             key="set_wake_word",
-            label="Wake phrase",
+            label="Wake phrase (optional)",
             value=settings.wake_word,
             dense=True,
         )
-        greet = ft.Switch(
-            key="set_greet", label="Greet me at startup", value=settings.greet_enabled
+        hands_free = sw(
+            "set_hands_free",
+            "Answer without the wake phrase",
+            settings.hands_free,
         )
+        simulate_walk = sw(
+            "set_nav_simulate",
+            "Simulate walking (demo)",
+            settings.nav_simulate_walk,
+        )
+        heading_offset = ft.Slider(
+            key="set_heading_offset",
+            min=-180,
+            max=180,
+            divisions=120,
+            value=settings.nav_heading_offset_deg,
+            label="{value}°",
+        )
+        ground_hint = ft.Text(
+            "Stand at street level, then set the current altitude as ground.",
+            size=self._sz(12),
+            color=self._muted(ft.Colors.BLUE_GREY_500),
+        )
+
+        def set_ground(event: ft.Event[ft.Control]) -> None:
+            altitude = self.assistant.last_floor.altitude_m
+            if altitude is None:
+                ground_hint.value = "No barometer reading yet. Wait for a reading."
+            else:
+                state = self.assistant.calibrate_ground(altitude)
+                ground_hint.value = (
+                    f"Ground set to {altitude:.1f} m; floor {state.floor or 0}."
+                )
+            self.page.update()
+        voice_gate = sw(
+            "set_voice_gate",
+            "Only answer nearby voices",
+            settings.voice_gate_enabled,
+        )
+        voice_max_distance = ft.Slider(
+            key="set_voice_max_distance",
+            min=0.5,
+            max=3.0,
+            divisions=25,
+            value=settings.voice_max_distance_m,
+            label="{value} m",
+        )
+        voice_snr = ft.Slider(
+            key="set_voice_snr",
+            min=0.0,
+            max=12.0,
+            divisions=24,
+            value=settings.voice_gate_snr_db,
+            label="{value} dB",
+        )
+        reference_db = settings.voice_reference_db
+        calibrated = settings.voice_calibrated
+        current_db = self.assistant.last_user_db or self.assistant.last_voice_db
+        voice_hint = ft.Text(
+            (
+                f"Last voice: {current_db:.0f} dB. "
+                if current_db is not None
+                else ""
+            )
+            + f"Voice reference {reference_db:.0f} dB at "
+            f"{settings.voice_reference_distance_m:.1f} m. Speak at that "
+            "distance, then press the button.",
+            size=self._sz(12),
+            color=self._muted(ft.Colors.BLUE_GREY_500),
+        )
+
+        def learn_voice(event: ft.Event[ft.Control]) -> None:
+            nonlocal reference_db, calibrated
+            level = self.assistant.last_user_db
+            if level is None:
+                level = self.assistant.last_voice_db
+            if level is None:
+                voice_hint.value = (
+                    "No voice measured yet. Close Settings, say one command, "
+                    "then open Settings again."
+                )
+            else:
+                reference_db = max(-70.0, min(-5.0, float(level)))
+                calibrated = True
+                voice_hint.value = (
+                    f"Reference set to {reference_db:.0f} dB from your last "
+                    f"voice. Press Save. A voice ~8 dB quieter counts as "
+                    f"~{settings.voice_reference_distance_m * 2.5:.1f} m away."
+                )
+            self.page.update()
+
+        learn_voice_button = ft.TextButton(
+            content="Use my last voice level",
+            key="learn_voice",
+            on_click=learn_voice,
+        )
+        vad_threshold = ft.Slider(
+            key="set_vad_threshold",
+            min=0.15,
+            max=0.85,
+            divisions=14,
+            value=settings.vad_threshold,
+            label="{value}",
+        )
+        greet = sw("set_greet", "Greet me at startup", settings.greet_enabled)
         greet_name = ft.TextField(
             key="set_greet_name",
             label="My name",
@@ -733,6 +1416,11 @@ class VisionAssistApp:
                 ),
             ],
         )
+        asr_repair = sw(
+            "set_asr_repair",
+            "Correct misheard transit words",
+            settings.asr_repair,
+        )
         listen_seconds = ft.Slider(
             key="set_listen_seconds",
             min=2.0,
@@ -749,6 +1437,14 @@ class VisionAssistApp:
             value=settings.clip_threshold,
             label="{value}",
         )
+        vlm_detail = ft.Slider(
+            key="set_vlm_detail",
+            min=96,
+            max=320,
+            divisions=7,
+            value=settings.vlm_detail,
+            label="{value} px",
+        )
         style = ft.Dropdown(
             key="set_alert_style",
             label="Alert style",
@@ -758,24 +1454,37 @@ class VisionAssistApp:
                 for item in AlertStyle
             ],
         )
-        alerts = ft.Switch(
-            key="set_alerts", label="Path alerts", value=settings.alerts_enabled
+        alerts = sw(
+            "set_alerts", "Alarm sounds for path alerts", settings.alerts_enabled
         )
-        speech = ft.Switch(
-            key="set_speech", label="Speak answers", value=settings.speech_enabled
+        vehicle_alerts = sw(
+            "set_vehicle_alerts",
+            "Vehicle approaching warnings",
+            settings.vehicle_alerts_enabled,
         )
-        haptics = ft.Switch(
-            key="set_haptics", label="Haptics", value=settings.haptics_enabled
+        fall_alerts = sw(
+            "set_fall_alerts",
+            "Possible-fall warnings",
+            settings.fall_alerts_enabled,
         )
+        speech = sw("set_speech", "Speak answers", settings.speech_enabled)
+        haptics = sw("set_haptics", "Haptics", settings.haptics_enabled)
 
         def label(text: str) -> ft.Control:
-            return ft.Text(text, size=12, color=ft.Colors.BLUE_GREY_500)
+            return ft.Text(
+                text,
+                size=self._sz(12),
+                color=self._muted(ft.Colors.BLUE_GREY_500),
+            )
 
         def save(event: ft.Event[ft.Control]) -> None:
             settings.confidence = float(confidence.value or settings.confidence)
             settings.min_size_ratio = float(min_size.value or settings.min_size_ratio)
             settings.camera_height_m = float(camera_height.value or settings.camera_height_m)
             settings.camera_pitch_deg = float(camera_pitch.value or settings.camera_pitch_deg)
+            settings.camera_hfov_deg = float(
+                camera_hfov.value or settings.camera_hfov_deg
+            )
             settings.surface_height_m = float(
                 surface_height.value
                 if surface_height.value is not None
@@ -798,39 +1507,118 @@ class VisionAssistApp:
             settings.greet_enabled = bool(greet.value)
             settings.greet_name = (greet_name.value or settings.greet_name).strip()
             settings.asr_backend = asr_backend.value or settings.asr_backend
+            settings.asr_repair = bool(asr_repair.value)
+            settings.vlm_detail = int(vlm_detail.value or settings.vlm_detail)
             settings.listen_seconds = float(listen_seconds.value or settings.listen_seconds)
             settings.clip_threshold = float(
                 clip_threshold.value or settings.clip_threshold
             )
             settings.alert_style = style.value or settings.alert_style
             settings.alerts_enabled = bool(alerts.value)
+            settings.vehicle_alerts_enabled = bool(vehicle_alerts.value)
+            settings.fall_alerts_enabled = bool(fall_alerts.value)
             settings.speech_enabled = bool(speech.value)
             settings.haptics_enabled = bool(haptics.value)
-            self.assistant.apply_settings(settings)
-            self.mute_button.icon = (
-                ft.Icons.VOLUME_UP
-                if settings.alerts_enabled
-                else ft.Icons.VOLUME_OFF
+            settings.ui_scale = float(ui_scale.value or settings.ui_scale)
+            settings.high_contrast = bool(high_contrast.value)
+            settings.hands_free = bool(hands_free.value)
+            settings.nav_simulate_walk = bool(simulate_walk.value)
+            settings.nav_heading_offset_deg = float(
+                heading_offset.value or 0.0
             )
-            self.page.pop_dialog()
+            settings.voice_gate_enabled = bool(voice_gate.value)
+            settings.voice_max_distance_m = float(
+                voice_max_distance.value or settings.voice_max_distance_m
+            )
+            settings.voice_gate_snr_db = float(
+                voice_snr.value
+                if voice_snr.value is not None
+                else settings.voice_gate_snr_db
+            )
+            settings.voice_reference_db = max(-70.0, min(-5.0, float(reference_db)))
+            settings.voice_calibrated = calibrated
+            settings.vad_threshold = float(
+                vad_threshold.value or settings.vad_threshold
+            )
+            self.settings = self.assistant.apply_settings(settings)
+            error = self.assistant.settings_error
+            if error:
+                # Keep the dialog open so Save can be retried after fixing the
+                # config directory; a silent revert on restart is the bug we
+                # are avoiding.
+                self.page.show_dialog(
+                    ft.SnackBar(
+                        ft.Text(
+                            error,
+                            size=self._sz(14),
+                            color=ft.Colors.WHITE,
+                        ),
+                        bgcolor=ft.Colors.RED_900,
+                        duration=5000,
+                    )
+                )
+                try:
+                    self.page.run_task(self.assistant.say, error)
+                except Exception:  # pragma: no cover - headless test page
+                    pass
+                return
+
+            self._settings_saved = True
+            self._settings_snapshot = None
+            self._settings_open = False
+            self._close_settings_dialog()
+            # Text size and contrast are baked into the layout; rebuild it            # only when one of them changed.
+            if (
+                self.settings.ui_scale != self._ui_scale
+                or self.settings.high_contrast != self._high_contrast
+            ):
+                self._rebuild_ui()
+            else:
+                self.mute_button.icon = (
+                    ft.Icons.VOLUME_UP
+                    if self.settings.alerts_enabled
+                    else ft.Icons.VOLUME_OFF
+                )
+                self.page.update()
+            self.page.show_dialog(
+                ft.SnackBar(
+                    ft.Text(
+                        "Settings saved.",
+                        size=self._sz(14),
+                        color=ft.Colors.WHITE,
+                    ),
+                    bgcolor=ft.Colors.GREEN_800,
+                    duration=3000,
+                )
+            )
+            # The SnackBar is not readable by a blind user. Speak the outcome;
+            # the wake loop is paused while the confirmation is playing.
+            try:
+                self.page.run_task(self.assistant.say, "Settings saved.")
+            except Exception:  # pragma: no cover - headless test page
+                pass
 
         async def test_voice(event: ft.Event[ft.Control]) -> None:
             settings.voice = voice.value or settings.voice
             settings.speed = float(speed.value or settings.speed)
             settings.speech_volume = float(speech_volume.value or 0.0)
-            self.assistant.apply_settings(settings)
+            self.settings = self.assistant.apply_settings(settings)
             await self.assistant.say("Vision assist is ready to help.")
 
         dialog = ft.AlertDialog(
             modal=False,
             title=ft.Text("Settings"),
+            on_dismiss=self._mark_settings_closed,
             content=ft.Container(
-                width=420,
+                width=min(460 * self.settings.ui_scale, 620),
                 content=ft.Column(
                     tight=True,
                     scroll=ft.ScrollMode.AUTO,
                     spacing=6,
                     controls=[
+                        label("Text size (accessibility)"),
+                        ui_scale,
+                        high_contrast,
                         label("Detection confidence"),
                         confidence,
                         label("Minimum object size (share of frame)"),
@@ -854,6 +1642,8 @@ class VisionAssistApp:
                         ),
                         label("Camera downward tilt"),
                         camera_pitch,
+                        label("Camera horizontal field of view"),
+                        camera_hfov,
                         label("Objects rest on a surface at (0 = floor, 0.75 = desk)"),
                         surface_height,
                         label("Warn from this distance"),
@@ -903,16 +1693,49 @@ class VisionAssistApp:
                         describer,
                         wake,
                         wake_word,
+                        hands_free,
+                        simulate_walk,
+                        label("Compass offset (if turns are mirrored)"),
+                        heading_offset,
+                        ft.Row(
+                            [
+                                ft.TextButton(
+                                    content="Use current altitude as ground",
+                                    on_click=set_ground,
+                                )
+                            ],
+                            alignment=ft.MainAxisAlignment.START,
+                        ),
+                        ground_hint,
+                        label("Map data © OpenStreetMap contributors (ODbL 1.0)"),
+                        label("Nearby voice gate (hands-free)"),
+                        voice_gate,
+                        label("Ignore voices farther than"),
+                        voice_max_distance,
+                        label("Voice must be this far above room noise"),
+                        voice_snr,
+                        ft.Row(
+                            [learn_voice_button],
+                            alignment=ft.MainAxisAlignment.START,
+                        ),
+                        voice_hint,
                         greet,
                         greet_name,
+                        label("Voice detection threshold (lower = more sensitive)"),
+                        vad_threshold,
                         label("Open-vocabulary match threshold"),
                         clip_threshold,
+                        label("Description detail (higher = sharper, slower)"),
+                        vlm_detail,
                         label("Speech recognition backend"),
                         asr_backend,
+                        asr_repair,
                         label("Recording cap (auto-stops on silence)"),
                         listen_seconds,
                         style,
                         alerts,
+                        vehicle_alerts,
+                        fall_alerts,
                         speech,
                         haptics,
                         ft.Row(
@@ -923,7 +1746,7 @@ class VisionAssistApp:
                 ),
             ),
             actions=[
-                ft.TextButton(content="Cancel", on_click=lambda event: self.page.pop_dialog()),
+                ft.TextButton(content="Cancel", on_click=self._cancel_settings),
                 ft.FilledButton(content="Save", key="save_settings", on_click=save),
             ],
         )

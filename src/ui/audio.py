@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import tempfile
 import traceback
+import wave
 from pathlib import Path
 
 import flet as ft
@@ -41,6 +43,11 @@ class FletSpeaker(Speaker):
         self._speech: fta.Audio | None = None
         self._speech_src: bytes | None = None
         self._speech_loaded = asyncio.Event()
+        # Set by the client when playback reaches COMPLETED/STOPPED. `speak()`
+        # waits for this (with a WAV-duration timeout) so `Assistant.speaking`
+        # stays true for the whole answer; otherwise the always-on loop resumes
+        # immediately and transcribes the assistant's own voice ("Stopped.").
+        self._speech_done = asyncio.Event()
 
         self._sfx: fta.Audio | None = None
         self._sfx_src: bytes | None = None
@@ -106,6 +113,7 @@ class FletSpeaker(Speaker):
                 volume=volume,
                 release_mode=fta.ReleaseMode.STOP,
                 on_loaded=lambda event: self._speech_loaded.set(),
+                on_state_change=self._on_speech_state,
             )
             self.page.services.append(self._speech)
             self.page.update()
@@ -123,7 +131,31 @@ class FletSpeaker(Speaker):
         # on_loaded — a slow audio backend would otherwise block the event loop
         # and stall startup for seconds.
         await asyncio.sleep(0.12)
+        self._speech_done.clear()
         await self._speech.play()
+        # `play()` only starts playback. Stay here until the client reports the
+        # end, otherwise the wake loop resumes while the answer is still
+        # audible and hears itself.
+        try:
+            await asyncio.wait_for(
+                self._speech_done.wait(), timeout=self._wav_duration(wav) + 2.5
+            )
+        except asyncio.TimeoutError:  # pragma: no cover - client never reports
+            pass
+
+    def _on_speech_state(self, event) -> None:
+        state = getattr(event, "state", None)
+        if state is fta.AudioState.COMPLETED or state is fta.AudioState.STOPPED:
+            self._speech_done.set()
+
+    @staticmethod
+    def _wav_duration(wav: bytes) -> float:
+        try:
+            with wave.open(io.BytesIO(wav), "rb") as handle:
+                rate = handle.getframerate() or 1
+                return handle.getnframes() / rate
+        except Exception:
+            return 0.0
 
     # ------------------------------------------------------------------ earcons
 
@@ -157,9 +189,13 @@ class FletSpeaker(Speaker):
             self._alert_playing = True
             return
 
-        if self._alert_src != src:
+        changed = self._alert_src != src
+        if changed:
             self._alert.src = src
             self._alert_src = src
+            # A looping player does not necessarily start the new source by
+            # itself; force play() after the assignment.
+            self._alert_playing = False
         self._alert.volume = level
         self._alert.balance = balance
         self.page.update()
@@ -220,6 +256,9 @@ class FletSpeaker(Speaker):
                 await player.pause()
             except Exception:  # pragma: no cover
                 pass
+        # Release a speak() that is waiting for COMPLETED; pause() may not
+        # produce a state event on every platform.
+        self._speech_done.set()
         self._alert_playing = False
 
     # ------------------------------------------------------------------ haptics

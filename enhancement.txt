@@ -1,0 +1,33 @@
+We need to enhance this app by building a harness around each AI model and/or harness around all models.
+We need to have a list of common objects at home, at an office, or in the street so that the Yolo and MobileClip2 models can detect and identify.
+We need to enhance the identification of HK bus stops, common places, and MTR entrances, MTR Signs, including exits and directions.
+We need to supplement the ASR by detecting the same word from different accents, like the word exit is incorrectly transcribed to acid, essay, essence, asset, etc.
+To solve this, we need a harness to correct the mispronounced word into the right word.
+I think the most frequently asked questions are:
+1. Where is the exit?
+2. Is this a bus stop?
+3. What is this picture?
+4. Where is exit B?
+5. What does the sign say?
+6. What does this read?
+7. Is this a direction sign?
+8. Describe what is in front?
+9. What type of sign is this?
+10. Which direction is this exit?
+You can suggest more to build into the harness.
+
+All the answers should be clear and consice so that they won't overload the people's sensory system.
+I have sample photos: 
+1. Bus stop in sample_photos/bus, in order to distinguish bus stops from other shelters, the bus stop must have signpole.
+2. Train station entrances in sample_photos/mtr/entrance, with photos for MTR stations.
+3. Train stations exit signs in sample_photos/mtr/exit, each exit sign should have a picture like MTR_Exit_Sign.svg.webp
+4. Train direction signs are in sample_photos/mtr/direction, each direction sign should have a picture liek the images shown in the directory.
+
+The harness should have a schema, memory, and loop.
+The memory is to remember the context, for example, a user asks to describe an object labelled as "it", they need to know what is "it."
+
+The Flet has been updated to 1.1.4. You update the pyproject.toml.
+
+
+
+

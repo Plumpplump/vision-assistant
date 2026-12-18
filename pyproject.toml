@@ -10,12 +10,17 @@ authors = [
     { name = "Flet developer", email = "you@example.com" }
 ]
 dependencies = [
-    "flet>=1.1.2",
-    "flet-audio>=1.1.2",
-    "flet-audio-recorder>=1.1.2",
+    "flet>=1.1.4",
+    "flet-audio>=1.1.4",
+    "flet-audio-recorder>=1.1.4",
+    "flet-camera>=1.1.4",
     "numpy>=2.0",
     "opencv-python-headless>=5.0.0.93",
-    "onnxruntime>=1.27.0",
+    # sherpa-onnx 2.0.1 bundles ONNX Runtime 1.28.2. Running the Python
+    # onnxruntime 1.27.0 package in the same process corrupts the other ORT
+    # models once ASR loads (CLIP scores collapse, and the app can crash while
+    # YOLO/TTS are live). Use 1.28 or newer within the 1.x ABI.
+    "onnxruntime>=1.28.0,<2.0",
     "tokenizers>=0.23",
     "sherpa-onnx>=2.0.1",
     "platformdirs>=4.0",
@@ -23,12 +28,12 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "flet-cli>=1.1.2",
-    "flet-desktop>=1.1.2",
-    "flet-web>=1.1.2",
+    "flet-cli>=1.1.4",
+    "flet-desktop>=1.1.4",
+    "flet-web>=1.1.4",
     # Integration testing with `flet test` / pytest. The `test` extra brings in
     # pytest, pytest-asyncio and the screenshot-comparison dependencies.
-    "flet[test]>=1.1.2",
+    "flet[test]>=1.1.4",
     # Only for tools/bench_asr.py (parquet corpus); not a runtime dependency.
     "pyarrow>=17",
     # Desktop-only microphone for tools/test_wake.py (never in the APK).
@@ -47,6 +52,14 @@ product = "vision-assist"
 company = "Flet"
 copyright = "Copyright (C) 2023-2026 by Flet"
 
+[tool.flet.macos]
+# Flet 1.1 renders desktop apps with Impeller by default. On macOS 27 the
+# Impeller/Metal renderer can crash the Flet desktop client a few seconds
+# after launch (flutter/flutter#192829), which looks like the GUI disappearing
+# and the client showing its reconnect/loading screen. Skia is the stable
+# renderer for this app; other platforms keep Impeller.
+impeller = false
+
 # src/assets/icon.png is the icon for every platform.
 # icon_background = "#ffffff"
 
@@ -56,15 +69,17 @@ path = "src"
 # Native dependencies for packaged builds. onnxruntime publishes wheels for
 # arm64-v8a and x86_64; there is no armeabi-v7a wheel.
 [tool.flet.android.dependencies]
-onnxruntime = ">=1.27.0"
+# The Android build must use the same 1.28+ ONNX Runtime ABI as sherpa-onnx;
+# verify with a real `flet build apk` + phone run before shipping.
+onnxruntime = ">=1.28.0,<2.0"
 sherpa-onnx = ">=2.0.1"
 
 [tool.flet.linux.dependencies]
-onnxruntime = ">=1.27.0"
+onnxruntime = ">=1.28.0,<2.0"
 sherpa-onnx = ">=2.0.1"
 
 [tool.flet.windows.dependencies]
-onnxruntime = ">=1.27.0"
+onnxruntime = ">=1.28.0,<2.0"
 sherpa-onnx = ">=2.0.1"
 
 [tool.flet.android]
@@ -76,13 +91,12 @@ min_sdk_version = 24
 
 # flet-audio-recorder uses RECORD_AUDIO; MODIFY_AUDIO_SETTINGS lets it route to
 # Bluetooth headsets, which blind users often prefer.
-# Camera permission is intentionally absent: OpenCV cannot open the Android
-# camera, and flet-camera is not wired yet. Add "android.permission.CAMERA"
-# (and remove the storage permissions it implies, see Flet's Android docs)
-# together with a flet-camera frame source.
+# The phone camera uses flet-camera (OpenCV cannot open an Android camera), so
+# CAMERA is required for the FletCameraSource path.
 [tool.flet.android.permission]
 "android.permission.RECORD_AUDIO" = true
 "android.permission.MODIFY_AUDIO_SETTINGS" = true
+"android.permission.CAMERA" = true
 
 [tool.flet.web.app]
 # The browser runtime (Pyodide) has no onnxruntime, so the web build must not

@@ -13,42 +13,8 @@ from .distance import (
     position_word,
     size_ratio,
 )
-from .types import POSITION_SPEECH, Band, Detection, SceneItem
-
-# COCO labels are written for datasets, not for ears.
-SPEECH_LABELS: dict[str, str] = {
-    "dining table": "table",
-    "couch": "sofa",
-    "tv": "screen",
-    "potted plant": "plant",
-    "cell phone": "phone",
-    "bottle": "bottle",
-    "cup": "cup",
-    "bowl": "bowl",
-    "chair": "chair",
-    "person": "person",
-    "backpack": "backpack",
-    "handbag": "bag",
-    "book": "book",
-    "laptop": "laptop",
-    "keyboard": "keyboard",
-    "remote": "remote",
-    "refrigerator": "fridge",
-    "microwave": "microwave",
-    "oven": "oven",
-    "sink": "sink",
-    "toilet": "toilet",
-    "bed": "bed",
-    "door": "door",
-    "clock": "clock",
-    "vase": "vase",
-    "scissors": "scissors",
-    "teddy bear": "teddy bear",
-    "wine glass": "glass",
-    "fork": "fork",
-    "knife": "knife",
-    "spoon": "spoon",
-}
+from .lexicon import SPEECH_LABELS, canonical_object
+from .types import POSITION_SPEECH, Detection, SceneItem
 
 # Objects that usually rest on a table/desk rather than the floor. Their
 # distance is measured against the surface plane, not the floor, otherwise a
@@ -77,24 +43,6 @@ SURFACE_LABELS = frozenset(
 # Ignore things that are never a useful answer to "what is in front of me".
 NOISE_LABELS = {"stop sign", "parking meter", "fire hydrant", "bench"}
 
-# Words people use that COCO labels differently.
-TARGET_ALIASES: dict[str, str] = {
-    "mug": "cup",
-    "glass": "wine glass",
-    "sofa": "couch",
-    "settee": "couch",
-    "phone": "cell phone",
-    "cellphone": "cell phone",
-    "mobile": "cell phone",
-    "screen": "tv",
-    "television": "tv",
-    "table": "dining table",
-    "bag": "handbag",
-    "rucksack": "backpack",
-    "plant": "potted plant",
-    "fridge": "refrigerator",
-}
-
 MAX_ITEMS = 3
 MIN_ITEM_RATIO = 0.04
 
@@ -105,8 +53,7 @@ def speakable(label: str) -> str:
 
 def canonical_target(target: str) -> str:
     """Map everyday words onto the COCO labels the detector emits."""
-    cleaned = target.lower().strip()
-    return TARGET_ALIASES.get(cleaned, cleaned)
+    return canonical_object(target)
 
 
 def scene_items(
@@ -193,15 +140,3 @@ def describe_scene(
 def surface_for(label: str, surface_height_m: float) -> float:
     """Surface height to use for this label (0 for floor-standing objects)."""
     return surface_height_m if label in SURFACE_LABELS else 0.0
-
-
-def nearest_label(detections: list[Detection], frame_height: int) -> str | None:
-    """Label of the largest detection, used for 'describe it'."""
-    if not detections:
-        return None
-    biggest = max(detections, key=lambda d: size_ratio(d.box, frame_height))
-    return biggest.label
-
-
-def band_of(detection: Detection, frame_height: int) -> Band:
-    return band_from_ratio(size_ratio(detection.box, frame_height))

@@ -175,6 +175,38 @@ class Earcons:
 
     @staticmethod
     @lru_cache(maxsize=1)
+    def vehicle() -> bytes:
+        """Vehicle approaching: two low, quiet notes, never a buzzer."""
+        return to_wav(
+            np.concatenate(
+                [
+                    _chime(293.66, ms=90),
+                    _silence(30),
+                    _chime(246.94, ms=120),
+                    _silence(30),
+                ]
+            )
+        )
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def fall() -> bytes:
+        """Possible fall: three descending notes, serious but not a siren."""
+        return to_wav(
+            np.concatenate(
+                [
+                    _chime(392.00, ms=150),
+                    _silence(40),
+                    _chime(329.63, ms=150),
+                    _silence(40),
+                    _chime(261.63, ms=220),
+                    _silence(40),
+                ]
+            )
+        )
+
+    @staticmethod
+    @lru_cache(maxsize=1)
     def ping() -> bytes:
         """Neutral acknowledgement (e.g. listening)."""
         return to_wav(_chime(659.25, ms=140))

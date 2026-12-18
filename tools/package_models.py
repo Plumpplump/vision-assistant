@@ -7,7 +7,7 @@ Flet copies everything under ``src/assets`` into the app, so a small APK means
 keeping the optional weights *outside* that tree. This tool moves them to
 ``models-optional/`` (gitignored) and back, and prints the resulting size.
 
-    python tools/package_models.py --profile apk      # ~169 MB, no VLM/CLIP
+    python tools/package_models.py --profile apk      # ~178 MB, no VLM/CLIP
     python tools/package_models.py --profile apk-full # ~1.5 GB, everything usable
     python tools/package_models.py --profile full     # + zipformer (~1.6 GB)
     python tools/package_models.py --dry-run          # show what would move
@@ -29,6 +29,7 @@ OPTIONAL = ROOT / "models-optional"
 PROFILES: dict[str, set[str] | None] = {
     "apk": {
         "yolo11n",
+        "movenet",
         "paradee",
         "g2p",
         "silero-vad",
@@ -36,6 +37,7 @@ PROFILES: dict[str, set[str] | None] = {
     },
     "apk-vision": {
         "yolo11n",
+        "movenet",
         "paradee",
         "g2p",
         "silero-vad",
@@ -44,6 +46,7 @@ PROFILES: dict[str, set[str] | None] = {
     },
     "apk-full": {
         "yolo11n",
+        "movenet",
         "paradee",
         "g2p",
         "silero-vad",

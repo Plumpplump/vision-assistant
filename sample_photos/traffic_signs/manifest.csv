@@ -1,0 +1,11 @@
+file,label,kind,state,box,source,licence,conditions,notes
+16b_n.jpg,pedestrian_green,pedestrian,green,"50,0,200,326",manual box (reviewed),unknown,daylight/frontal/close,"Green walking man lit; red standing man above is unlit, a useful off-lens example."
+TL2.jpg,vehicle_red,vehicle,red,"580,690,1045,1330",manual box (reviewed),unknown,daylight/overcast/frontal,"Two red aspects lit and an unlit arrow lens below. Confirm whether this is a red ball, a red arrow or both before labelling."
+image3.jpeg,vehicle_green,vehicle,green,"140,70,295,485",manual box (reviewed),unknown,daylight/frontal,Bottom green lens lit; upper lenses unlit.
+image4.jpeg,vehicle_red,vehicle,red,"110,30,255,300",manual box (reviewed),unknown,daylight/frontal,Red lens lit. The box excludes the red no-left-turn sign below; add that sign as a separate not_signal hard negative.
+images.jpeg,tram_amber,tram,amber,"50,10,200,315",manual box (reviewed),unknown,daylight/frontal/close,Illuminated letter T. Confirm the signal family before using it; do not merge it into pedestrian red/green.
+images2.jpeg,vehicle_red,vehicle,red,"78,8,130,100",manual box (reviewed),unknown,daylight/wide,"Small signal head in a street scene; useful for distance and context, not for a close-up classifier."
+istockphoto-1127105046-612x612.jpg,vehicle_green,vehicle,green,,stock,DO NOT TRAIN - watermarked stock,daylight/motion-blur,Licensed stock image. Keep as a visual reference only until a licence is obtained.
+red-light-traffic-highway-hong-kong-highways-currently-stop-signal-109115495.jpg.webp,vehicle_red,vehicle,red,,stock,DO NOT TRAIN - watermarked stock,daylight/frontal,Licensed stock image. Keep as a visual reference only until a licence is obtained.
+web_photo_01.jpg,pedestrian_red,pedestrian,red,"70,145,210,335",manual box (reviewed),unknown,night/context/wide,Two pedestrian heads with the red standing man lit; the box crops the left head. Strong red reflections on the pavement.
+Screenshot 2026-11-15 at 8.12.43 PM.png,not_signal,not_signal,none,,own screenshot,own,app screenshot,"VisionAssist UI screenshot, not traffic-signal training data. Move it out of this folder."

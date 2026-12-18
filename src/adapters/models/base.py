@@ -32,6 +32,8 @@ class DescribeRequest:
     image: np.ndarray
     question: str
     hint: str | None = None
+    # Larger pixel budget for small text (signs). None keeps the model default.
+    detail: int | None = None
 
 
 class Describer(Protocol):

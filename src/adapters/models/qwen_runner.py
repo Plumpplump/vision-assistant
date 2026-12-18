@@ -460,9 +460,11 @@ class QwenVlRunner:
 
     # ------------------------------------------------------------------ inference
 
-    def _prefill(self, image: np.ndarray, question: str):
+    def _prefill(self, image: np.ndarray, question: str, target_pixels: int | None = None):
         assert self._tokenizer and self._vision and self._embed and self._decoder
-        pixel_values, image_grid_thw = prepare_image(image, self._target_pixels)
+        pixel_values, image_grid_thw = prepare_image(
+            image, target_pixels or self._target_pixels
+        )
         grid = (int(image_grid_thw[0][1]), int(image_grid_thw[0][2]))
         tokens = image_token_count(image_grid_thw)
         prompt = build_prompt(question)
@@ -504,13 +506,19 @@ class QwenVlRunner:
         image: np.ndarray | bytes,
         question: str = DEFAULT_QUESTION,
         max_new_tokens: int = MAX_NEW_TOKENS,
+        detail: int | None = None,
     ) -> Description:
         self.load()
         assert self._decoder and self._embed and self._tokenizer
+        target_pixels = None
+        if detail is not None:
+            if detail % GRID_FACTOR:
+                raise ValueError(f"detail must be a multiple of {GRID_FACTOR}")
+            target_pixels = detail * detail
         with self._run_lock:
             started = time.perf_counter()
             feeds, next_position, prompt_len, image_tokens, grid = self._prefill(
-                image, question
+                image, question, target_pixels
             )
             outputs = self._decoder.run(None, feeds)
             generated: list[int] = []

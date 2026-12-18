@@ -55,14 +55,19 @@ class QwenVlmDescriber:
         # Short prompt on purpose: a 0.8B model rambles as soon as it is asked
         # for detail, and the answer is spoken.
         asked = (request.question or "").strip()
-        if asked and not asked.lower().startswith(("describe", "what is this")):
+        # Preserve the caller's prompt. _describe() already keeps it short and
+        # specific ("describe this place, not the people"); replacing it with
+        # the generic "What is this?" made room questions describe occupants.
+        if asked:
             question = asked
         else:
             question = (
                 f"What is this {hint}? Describe it briefly." if hint else DEFAULT_QUESTION
             )
         try:
-            description = self._runner.describe(request.image, question)
+            description = self._runner.describe(
+                request.image, question, detail=request.detail
+            )
         except Exception as exc:  # generation failures must degrade, not crash
             self._error = f"Qwen VLM inference failed: {exc}"
             raise DescriberError(self._error) from exc

@@ -18,6 +18,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _close_asr_worker():
+    """Stop the ASR child before the rest of the suite runs (frees ~150 MB)."""
+    yield
+    asr.close()
+
+
 def speech_16k(text: str) -> np.ndarray:
     """Synthesize 24 kHz speech with Paradee, resample to 16 kHz."""
     wav = tts.synthesize(text)
@@ -90,21 +97,20 @@ def test_live_endpoint_keeps_waiting_through_silence_without_speech():
     assert endpoint.speech() is None
 
 
-def test_asr_degrades_when_sherpa_cannot_load(monkeypatch):
+def test_asr_reports_a_missing_worker_bundle(tmp_path):
     import adapters.speech.asr as asr_module
 
-    monkeypatch.setattr(asr_module, "sherpa_onnx", None)
-    monkeypatch.setattr(asr_module, "SHERPA_IMPORT_ERROR", "libc++ symbol missing")
-    backend = asr_module.create_asr("parakeet")
-    assert backend.name == "unavailable"
-    assert "sherpa" in (backend.error or "").lower()
+    backend = asr_module.ParakeetAsr(directory=tmp_path)
+    assert backend.error is not None
+    with pytest.raises(asr_module.AsrError):
+        backend.load()
 
 
-def test_vad_raises_instead_of_crashing_without_sherpa(monkeypatch):
+def test_vad_raises_instead_of_crashing_without_onnxruntime(monkeypatch):
     import adapters.speech.vad as vad_module
 
+    monkeypatch.setattr(vad_module, "ort", None)
+    monkeypatch.setattr(vad_module, "_ORT_IMPORT_ERROR", "onnxruntime missing")
     segmenter = vad_module.SpeechSegmenter()
-    monkeypatch.setattr(vad_module, "sherpa_onnx", None)
-    monkeypatch.setattr(vad_module, "SHERPA_IMPORT_ERROR", "libc++ symbol missing")
     with pytest.raises(vad_module.SegmenterError):
         segmenter.trim(np.zeros(16000, dtype=np.float32))

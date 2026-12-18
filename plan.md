@@ -20,6 +20,7 @@ laptop for the demo, on Android later.
 | P4 find — open-vocabulary search | **done** (MobileCLIP2-B, threshold 0.22) |
 | P5 describe — Qwen VLM loop | **wired** (128 px, brief prompt, 3–5 s on CPU); template fallback; free-form visual questions route to it |
 | P6 mobile — flet build, on-device TTS/ASR | not started |
+| P7 navigation — routes, places, turn cues, altitude, traffic | **OSM demo**: paraphrase → place index → duplicate-name choice → confirm → OSM graph route → turn/arrival cues; magnetometer heading and footfall advance; barometer floor advice with lift/exit reminders. GPS, live closures and signal model not built |
 
 ### Remaining work (in priority order)
 
@@ -29,7 +30,7 @@ laptop for the demo, on Android later.
    tests: `docs/wake-word.md`.
 2. **P6 mobile** — audio is cross-platform now (`flet-audio-recorder`, PCM16
    streaming, RECORD_AUDIO declared); packaging is prepared
-   (`tools/package_models.py`: `apk` = 169 MB, `apk-vision` = 907 MB,
+   (`tools/package_models.py`: `apk` = 178 MB, `apk-vision` = 916 MB,
    `apk-full` = 1.5 GB). Still needed: a `flet-camera` frame source (OpenCV
    cannot open the Android camera), the APK build on a machine with the Android
    SDK, echo cancellation for voice barge-in, and the sherpa-onnx libc++
@@ -44,6 +45,47 @@ laptop for the demo, on Android later.
 Camera decision: **OpenCV only**. `flet_camera` was dropped: Flutter's camera
 plugin supports Android/iOS/web but not Linux desktop, and the demo runs on a
 laptop. `VISIONASSIST_SOURCE` selects camera / video file / synthetic `demo`.
+
+## Navigation (P7, started 2026-12-02)
+
+Product need: ask for directions to a place, confirm which place when a name is
+ambiguous, then receive turn-by-turn cues relative to the current heading, with
+traffic warnings that never claim a crossing is safe.
+
+What exists now:
+
+- `Intent.ROUTE` and `Request.destination`: "take me to Central", "I want to go
+  to…", "how do I get to…", "how can I reach…", plus one-edit ASR tolerance.
+  "take me there" keeps the pronoun for conversation memory.
+- `domain/navigation.py` and `src/assets/navigation/hk_central.json`: a
+  OpenStreetMap-derived Central pedestrian graph, duplicate-name choice
+  ("the one on Wellington Street"), confirmation, lift-aware Dijkstra, turn
+  cues and a magnetometer heading. `docs/navigation.md` is the contract.
+- `domain/altitude.py` + `ft.Barometer`: floor estimate, high-floor advice and
+  lift/exit reminders. Unknown floor stays silent.
+- `domain/motion.py` + `adapters/sensors/motion.py`: TinyHAR-style vertical
+  motion behind an optional ONNX bundle, with a rule-based fallback.
+- `domain/ocr.py` + `adapters/ocr/rapidocr.py`: optional PP-OCR/RapidOCR floor
+  signs (`12/F`, `Level 3`, `G`, `B1`, `地下`). See `docs/motion-and-ocr.md`.
+- `sample_photos/traffic_signs/manifest.csv`, `tools/label_signals.py` and
+  `docs/traffic-signals.md`: reviewed boxes, crop/split helper, eight-class
+  schema, asymmetric thresholds, temporal gate and the "never say safe to
+  cross" policy.
+
+Still to build, in order:
+
+1. Add live map updates/closure data and full indoor floor plans; the bundled
+   OSM snapshot is the current graph.
+2. Absolute position/GPS and live re-routing. Magnetometer heading and
+   accelerometer footfall advance are in place; there is no GPS fix yet.
+3. Traffic observation (approaching vehicles from YOLO + a small pedestrian
+   signal classifier) with abstention and alert arbitration.
+4. Optional LLM slot-filling behind a registry; rules stay the default.
+
+The routing core is a data/graph problem, not a generative-model problem. Do
+not add a VLA or a large text model for it; see `docs/navigation.md` for the
+altitude-model evaluation and `docs/traffic-signals.md` for the signal
+classifier.
 
 ## Model selection (decided 2026-11-15)
 
@@ -115,7 +157,7 @@ cp314 manylinux **and** Android wheels, which is why it is the speech runtime.
 | --- | --- |
 | Qwen3-ASR-0.6B (987 MB int8 sherpa bundle) | superseded for English: Parakeet 110M is 136 MB, faster, and CC-BY-4.0. Qwen only wins on multilingual; revisit then |
 | Quantised MobileCLIP2-S0 (`felixhrdyn`, 107 MB) | **rejected after testing**: towers misaligned (dog photo scored phone 0.045 vs dog 0.044). B is proven and 577 MB fits the 1.7 GB phone budget |
-| Qwen3.5-0.8B VLM (704 MB) | **in use** for "describe it"; still fetched by `--vision` so the small default bundle stays 169 MB |
+| Qwen3.5-0.8B VLM (704 MB) | **in use** for "describe it"; still fetched by `--vision` so the small default bundle stays 178 MB |
 | Kokoro-82M / Piper | redundant: Paradee is 8.5 MB and already integrated |
 | `qualcomm/YOLOv11-Detection` | AGPL + QNN export path; the plain YOLO11n works on CPU |
 | OWLv2-base int8 (167 MB) | true open-vocab boxes; only if CLIP gallery + COCO labels fail P4 |
@@ -128,7 +170,7 @@ Size budget, smallest useful demo first:
 
 | Bundle | Contents | Size |
 | --- | --- | --- |
-| **Default** | YOLO11n 11 + Paradee 8.5 + g2p 13 + VAD 0.6 + Parakeet 136 | **≈169 MB** |
+| **Default** | YOLO11n 11 + MoveNet 9 + Paradee 8.5 + g2p 13 + VAD 0.6 + Parakeet 136 | **≈178 MB** |
 | `apk-vision` | + Qwen3.5-0.8B (704 MB) | 907 MB |
 | `apk-full` | + MobileCLIP2-B (577 MB) | 1.5 GB |
 | `full` | + streaming zipformer if fetched (`--partials`, 73 MB) | 1.6 GB |

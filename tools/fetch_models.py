@@ -86,6 +86,15 @@ FALLBACK_DOWNLOADS = [
 ]
 
 DOWNLOADS = [
+    # Person pose for actions/falls. The full float export is used; the int8
+    # export produced near-zero keypoint scores on our test crops.
+    (
+        "Xenova/movenet-singlepose-lightning",
+        "onnx/model.onnx",
+        "movenet/model.onnx",
+        "9 MB",
+        "Apache-2.0",
+    ),
     # Speech gating.
     (
         "onnx-community/silero-vad",
@@ -450,6 +459,15 @@ def verify() -> int:
         failures += 1
 
     try:
+        from adapters.pose import MoveNetPose
+
+        pose = MoveNetPose()
+        print(f"  pose  {'present' if pose.available() else pose.error}")
+    except Exception as exc:
+        print(f"  pose  FAILED: {exc}")
+        failures += 1
+
+    try:
         from adapters.speech import ParadeeTts
 
         tts = ParadeeTts()
@@ -555,7 +573,7 @@ def main() -> int:
     for repo, remote, local, _size, _licence in FALLBACK_DOWNLOADS:
         download(repo, remote, local, args.force, only_if_missing=True)
 
-    print("Downloads (speech input):")
+    print("Downloads (pose + speech input):")
     for repo, remote, local, _size, _licence in DOWNLOADS:
         download(repo, remote, local, args.force)
 

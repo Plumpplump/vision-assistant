@@ -98,6 +98,9 @@ def test_pan_position_and_vertical():
         (2.4, "about two and a half metres away"),
         (2.9, "about three metres away"),
         (4.4, "about 4 metres away"),
+        (0.2, "very close"),
+        (0.24, "very close"),
+        (0.25, "very close"),
     ],
 )
 def test_distance_speech(metres, words):

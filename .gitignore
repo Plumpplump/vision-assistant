@@ -33,5 +33,10 @@ src/assets/models/*
 # Model bundles parked outside src/assets for small APK builds
 models-optional/
 
+# Generated traffic-signal crops (regenerate with tools/label_signals.py)
+sample_photos/traffic_signs/crops/
+sample_photos/traffic_signs/crops_manual/
+sample_photos/traffic_signs/dataset/
+
 # Agent tooling
 .serena/
