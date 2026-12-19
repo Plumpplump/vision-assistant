@@ -102,7 +102,12 @@ from domain.motion import (
 from domain.kinematics import TrackHistory
 from domain.pose import Pose, classify_pose
 from domain.navigation import NavigationReply, NavigationSession
-from domain.ocr import floor_from_lines
+from domain.ocr import (
+    answer_read_question,
+    floor_from_lines,
+    join_text,
+    readable_lines,
+)
 from domain.steps import StepDetector
 from domain.scene import canonical_target, surface_for
 from domain.traffic_light import LightState
@@ -119,9 +124,10 @@ HELP_TEXT = (
     "You can say: what is in front of me, is there a cup, where is the cup, "
     "describe it, find the cup, what does the sign say, is this a bus stop, "
     "where is exit B, take me to Central, what floor am I on, is this a road, "
-    "stop. You can also ask a question "
-    "about what I can see, like what colour is the cup. This is an assistive "
-    "aid; keep using your cane, guide dog or human guide."
+    "alarm on or off, wake up on or off, is the alarm on, is wake up on, stop. "
+    "You can also ask a question about what I can see, like what colour is "
+    "the cup. This is an assistive aid; keep using your cane, guide dog or "
+    "human guide."
 )
 UNKNOWN_TEXT = "Sorry, I didn't catch that. Try: what is in front of me."
 SAFETY_TEXT = (
@@ -199,6 +205,9 @@ class Assistant:
     FALL_CONFIDENCE = 0.60
     FALL_PERSIST_SECONDS = 1.5
     FALL_COOLDOWN = 30.0
+    # Detector boxes below this score are answered with a hedge ("It could
+    # be...") unless CLIP strongly confirms the crop.
+    UNCERTAIN_SCORE = 0.60
 
     def __init__(
         self,
@@ -264,11 +273,13 @@ class Assistant:
         # about; the harness coordinates the sign/place model loop.
         self.memory = ConversationMemory()
         self.signs = SignDetector()
+        self.text_reader = create_text_reader(self.settings.ocr_backend)
         self.harness = ModelHarness(
             clip=self.clip,
             describer=self.describer,
             signs=self.signs,
             clip_threshold=self.settings.clip_threshold,
+            text_reader=self.text_reader,
         )
         self.navigation = NavigationSession.from_file(
             assets_dir() / "navigation" / "hk_central.json",
@@ -280,7 +291,6 @@ class Assistant:
             create_motion_classifier(self.settings.motion_backend)
         )
         self.last_motion = self.motion.last
-        self.text_reader = create_text_reader(self.settings.ocr_backend)
         self.heading_filter = HeadingFilter()
         self.last_heading: HeadingReading | None = None
         self.steps = StepDetector()
@@ -385,13 +395,12 @@ class Assistant:
         self._notify()
 
     async def _warm_models(self, greet: bool = True) -> None:
-        """Warm the voice first, then ASR. The VLM loads on first use.
+        """Warm the voice and ASR, then say the greeting. The VLM loads lazily.
 
-        Startup used to load ASR, TTS and the 700 MB VLM before speaking the
-        greeting, which took ~30 s on a busy CPU. Speech is what the user
-        needs first: TTS warms in about a second, the greeting plays, and ASR
-        finishes behind it. The VLM is deferred because most interactions do
-        not need it and its session init is the most expensive.
+        The greeting waits until the startup models (detector, TTS, ASR) are
+        loaded so "ready" is truthful. OCR/CLIP/VLM still load lazily because
+        most interactions do not need them and loading them all up front makes
+        startup much slower on a busy CPU.
         """
         started = time.perf_counter()
         self._warming = True
@@ -403,33 +412,8 @@ class Assistant:
         except Exception as exc:
             traceback.print_exc()
 
-        if greet and self.settings.greet_enabled:
-            # Fire and forget: the audio service can take seconds to load, and
-            # the greeting must not delay ASR warm-up or the "ready" state.
-            asyncio.create_task(
-                self._say(
-                    f"Hi {self.settings.greet_name}. Vision assist is ready. "
-                    f"{SAFETY_TEXT} "
-                    + (
-                        "Just ask me a question, or say "
-                        f"{self.settings.wake_word}."
-                        if self.settings.wake_enabled and self.settings.hands_free
-                        else f"Say {self.settings.wake_word} to ask me something."
-                        if self.settings.wake_enabled
-                        else "Tap Talk, shake the phone, or type to ask me something."
-                    )
-                )
-            )
-            print(
-                f"[startup] greeting queued after "
-                f"{time.perf_counter() - started:.1f}s",
-                flush=True,
-            )
-        # Voice is usable now; let the camera run while ASR finishes loading.
-        self._warming = False
-        self.status = "voice ready"
+        self.status = "loading speech recognition…"
         self._notify()
-
 
         def _load_asr() -> None:
             self.asr.load()
@@ -439,9 +423,19 @@ class Assistant:
         except Exception as exc:
             traceback.print_exc()
         print(f"[startup] asr {time.perf_counter() - started:.1f}s", flush=True)
+
         self._warming = False
         self.status = "ready"
         self._notify()
+
+        if greet and self.settings.greet_enabled:
+            # Fire and forget: the audio service can take a moment to load.
+            asyncio.create_task(self._say("Hi, Vision Assistance is ready."))
+            print(
+                f"[startup] greeting queued after "
+                f"{time.perf_counter() - started:.1f}s",
+                flush=True,
+            )
 
     async def shutdown(self) -> None:
         self.stop_listening()
@@ -1594,7 +1588,7 @@ class Assistant:
         return result.text
 
     def _target_for(self, request: Request) -> str | None:
-        """Explicit target, else the referent of "it"/"there" from memory."""
+        """Explicit target, else the referent of "it"/"there"/person from memory."""
         if request.target:
             return request.target
         if request.reference:
@@ -1602,6 +1596,205 @@ class Assistant:
             if referent is not None:
                 return referent.label
         return None
+
+    @staticmethod
+    def _person_pronoun_in(text: str) -> str | None:
+        for word in normalize(text or "").split():
+            if word in {"he", "him", "she", "her", "they", "them"}:
+                return word
+        return None
+
+    def _referent_for(self, request: Request, text: str = "") -> Referent | None:
+        if request.reference:
+            referent = self.memory.resolve(request.reference)
+            if referent is not None:
+                return referent
+        pronoun = self._person_pronoun_in(text)
+        if pronoun:
+            return self.memory.resolve(pronoun)
+        return None
+
+    @staticmethod
+    def _box_iou(first: Box, second: Box) -> float:
+        x1 = max(first.x1, second.x1)
+        y1 = max(first.y1, second.y1)
+        x2 = min(first.x2, second.x2)
+        y2 = min(first.y2, second.y2)
+        inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        if inter <= 0:
+            return 0.0
+        union = first.width * first.height + second.width * second.height - inter
+        return inter / union if union > 0 else 0.0
+
+    def _detection_for_referent(
+        self, referent: Referent | None, target: str | None = None
+    ) -> Detection | None:
+        """Pick the detection matching a remembered referent (box first)."""
+        if referent is None or not self.scene.detections:
+            return None
+        wanted = canonical_object(referent.label or target or "")
+        candidates = [
+            detection
+            for detection in self.scene.detections
+            if wanted
+            and (
+                canonical_object(detection.label) == wanted
+                or canonical_object(speakable(detection.label)) == wanted
+            )
+        ]
+        if not candidates and referent.kind == "person":
+            candidates = [
+                detection
+                for detection in self.scene.detections
+                if detection.label == "person"
+            ]
+        if not candidates:
+            return None
+        if referent.box is not None:
+            best = max(
+                candidates,
+                key=lambda detection: self._box_iou(detection.box, referent.box),
+            )
+            if self._box_iou(best.box, referent.box) >= 0.2:
+                return best
+        return self._focus_detection(candidates)
+
+    def _remember_person(self, detection: Detection, answer: str) -> None:
+        frame = self.last_frame
+        position = (
+            position_word(pan_of(detection.box, frame.width))
+            if frame is not None
+            else "ahead"
+        )
+        distance = (
+            self._distance_of(detection, frame)
+            if frame is not None
+            else None
+        )
+        self.memory.remember(
+            Referent(
+                kind="person",
+                label="person",
+                box=detection.box,
+                position=position,
+                distance_m=distance,
+                detail=answer,
+            )
+        )
+
+    def _remember_reason_result(
+        self,
+        text: str,
+        answer: str,
+        detection: Detection | None,
+        referent: Referent | None,
+    ) -> None:
+        if not answer:
+            return
+        if detection is not None:
+            if detection.label == "person":
+                self._remember_person(detection, answer)
+                return
+            frame = self.last_frame
+            position = (
+                position_word(pan_of(detection.box, frame.width))
+                if frame is not None
+                else "ahead"
+            )
+            self.memory.remember(
+                Referent(
+                    kind="object",
+                    label=speakable(detection.label),
+                    box=detection.box,
+                    position=position,
+                    detail=answer,
+                )
+            )
+            return
+        lowered = normalize(text)
+        answer_lower = (answer or "").lower()
+        person_words = {
+            "who",
+            "he",
+            "him",
+            "she",
+            "her",
+            "they",
+            "them",
+            "person",
+            "man",
+            "woman",
+            "child",
+            "boy",
+            "girl",
+            "guy",
+            "lady",
+        }
+        mentions_person = bool(set(lowered.split()) & person_words) or any(
+            word in answer_lower
+            for word in (
+                "man",
+                "woman",
+                "person",
+                "boy",
+                "girl",
+                "child",
+                "individual",
+                "student",
+                "lady",
+                "guy",
+                "people",
+            )
+        )
+        if referent is not None and referent.kind == "person" and mentions_person:
+            self.memory.remember(
+                Referent(
+                    kind="person",
+                    label="person",
+                    box=referent.box,
+                    position=referent.position,
+                    detail=answer,
+                )
+            )
+            return
+        if not mentions_person:
+            return
+        people = [
+            detection
+            for detection in self.scene.detections
+            if detection.label == "person"
+        ]
+        person = self._focus_detection(people) if people else None
+        if person is not None:
+            self._remember_person(person, answer)
+        elif "who" in lowered.split():
+            self.memory.remember(
+                Referent(kind="person", label="person", detail=answer)
+            )
+
+    def _scene_context(self) -> str:
+        counts: dict[str, int] = {}
+        for detection in self.scene.detections:
+            label = speakable(detection.label)
+            counts[label] = counts.get(label, 0) + 1
+        return ", ".join(
+            f"{count} {label if count == 1 else self._plural(label)}"
+            for label, count in sorted(counts.items())
+        )
+
+    def _with_memory_context(self, question: str) -> str:
+        """Keep a VLM answer consistent with earlier detector counts."""
+        if self.describer.name == "fake":
+            return question
+        count_ref = self.memory.last("count")
+        if count_ref is None or not count_ref.detail:
+            return question
+        note = f" Previously counted: {count_ref.detail}"
+        scene = self._scene_context()
+        if scene:
+            note += f" Detector context: {scene}."
+        note += " Keep the answer consistent with these observations."
+        return f"{question}{note}"
 
     def _log_scene(self, text: str) -> None:
         """One line showing exactly what the detector saw for this answer."""
@@ -1718,8 +1911,27 @@ class Assistant:
         finally:
             self._processing = False
 
+    # Bare deictic identification ("what is this?", "what is it?") points at
+    # the current view, not at whatever the last conversation turn was about.
+    BARE_IDENTIFY_QUESTIONS = frozenset(
+        {
+            "what is this",
+            "what's this",
+            "what is that",
+            "what's that",
+            "what is it",
+            "what's it",
+        }
+    )
+
     async def _respond(self, request: Request, text: str = "") -> str:
-        if request.intent in {Intent.DESCRIBE, Intent.LOCATE} and request.reference:
+        bare_identify = normalize(text) in self.BARE_IDENTIFY_QUESTIONS
+        referent = None if bare_identify else self._referent_for(request, text)
+        if (
+            request.intent in {Intent.DESCRIBE, Intent.LOCATE}
+            and request.reference
+            and not bare_identify
+        ):
             referent = self.memory.resolve(request.reference)
             if referent is not None and referent.kind in {"sign", "place"} and referent.detail:
                 lowered = referent.detail.strip().lower()
@@ -1753,6 +1965,11 @@ class Assistant:
                 return f"Yes, {referent.label}."
         if request.intent is Intent.SCENE:
             reply = describe_items(self.scene.items)
+            if reply and any(
+                detection.score < self.UNCERTAIN_SCORE
+                for detection in self.scene.detections
+            ):
+                reply = f"I am not sure. {reply}"
             # In a street/skyline scene the detector may only see people and
             # cars. Add a local HK reference match when the frame looks like
             # one of the bundled city views.
@@ -1782,13 +1999,68 @@ class Assistant:
         if request.intent is Intent.MOTION:
             return self._describe_motion(request)
         if request.intent is Intent.ACTIVITY:
-            return self._describe_activity(request)
+            return await self._describe_activity(request, text)
         if request.intent is Intent.LIGHT:
             return await self._describe_light()
         if request.intent is Intent.GROUND:
             return await self._describe_ground()
         if request.intent is Intent.FLOOR:
             return await self.read_floor_sign()
+        if request.intent is Intent.COUNT:
+            reply = self._describe_count(request)
+            canonical = canonical_object(request.target or "") or (
+                request.target or "count"
+            )
+            self.memory.remember(
+                Referent(
+                    kind="count",
+                    label=canonical,
+                    detail=reply,
+                ),
+                primary=False,
+            )
+            return reply
+        if request.intent is Intent.TIME:
+            return self._describe_time()
+        if request.intent is Intent.BRIGHTNESS:
+            return self._describe_brightness(request, text)
+        if request.intent is Intent.CROWD:
+            return self._describe_crowd()
+        if request.intent is Intent.ALARM_STATUS:
+            is_on = bool(self.settings.alerts_enabled)
+            actual = "on" if is_on else "off"
+            asked = request.target or "on"
+            prefix = "Yes" if asked == actual else "No"
+            return f"{prefix}, the alarm is {actual}."
+        if request.intent is Intent.WAKE_STATUS:
+            is_on = bool(self.settings.wake_enabled)
+            actual = "on" if is_on else "off"
+            asked = request.target or "on"
+            prefix = "Yes" if asked == actual else "No"
+            return f"{prefix}, wake up is {actual}."
+        if request.intent is Intent.ALARM:
+            turn_on = request.target != "off"
+            self.settings.alerts_enabled = turn_on
+            self.apply_settings(self.settings)
+            if not turn_on:
+                self._alerting = False
+                await self.speaker.silence_alerts()
+            self.status = "alarm on" if turn_on else "alarm off"
+            self._notify()
+            return "Alarm on." if turn_on else "Alarm off."
+        if request.intent is Intent.WAKE:
+            turn_on = request.target != "off"
+            self.settings.wake_enabled = turn_on
+            if not turn_on:
+                self._await_command_until = 0.0
+            self.apply_settings(self.settings)
+            self.status = "wake up on" if turn_on else "wake up off"
+            self._notify()
+            return "Wake up on." if turn_on else "Wake up off."
+        if request.intent is Intent.READ:
+            return await self._handle_read(request, text)
+        if request.intent is Intent.REASON:
+            return await self._handle_reason(request, text)
         if request.intent is Intent.SIGN:
             return await self._handle_sign(request, text)
         if request.intent is Intent.PLACE:
@@ -1798,7 +2070,9 @@ class Assistant:
         if request.intent is Intent.LOCATE:
             return await self._locate(self._target_for(request), yes_no=False)
         if request.intent is Intent.DESCRIBE:
-            target = self._target_for(request)
+            target = None if bare_identify else self._target_for(request)
+            if target is None and referent is not None:
+                target = referent.label
             target_words = set((target or "").lower().split())
             sign_words = {
                 "sign",
@@ -1831,7 +2105,9 @@ class Assistant:
             full_frame = any(phrase in spoken for phrase in ROOM_PHRASES) or any(
                 word in spoken for word in ("picture", "photo", "image", "view")
             )
-            return await self._describe(target, text, full_frame=full_frame)
+            return await self._describe(
+                target, text, full_frame=full_frame, referent=referent
+            )
         if request.intent is Intent.STOP:
             # Stop is a state change, not a question: a short earcon confirms
             # it, and speaking "Stopped." would be picked up by the always-on
@@ -1924,8 +2200,8 @@ class Assistant:
         distance_part = f", {distance}," if distance else ","
         return f"The {label} {phrase}{distance_part} {where}."
 
-    def _describe_activity(self, request: Request) -> str:
-        """Answer "what is that person doing?" from pose rules."""
+    async def _describe_activity(self, request: Request, text: str = "") -> str:
+        """Answer "what is that person doing?" from pose rules, else the VLM."""
         activities = self.scene.activities
         people = [
             detection
@@ -1934,37 +2210,102 @@ class Assistant:
         ]
         if not people:
             return "I don't see a person."
-        if not activities:
-            return "I can't tell what the person is doing."
-        activity = max(activities, key=lambda item: item.confidence)
-        where = {
-            "left": "on your left",
-            "right": "on your right",
-            "ahead": "ahead",
-        }[activity.position]
-        distance = ""
-        if self.last_frame is not None and self.last_frame.image is not None:
-            distance = distance_speech(
-                self.camera.distance_m(
-                    activity.box,
-                    self.last_frame.width,
-                    self.last_frame.height,
+        referent = self._referent_for(request, text)
+        person: Detection | None = None
+        if referent is not None and referent.kind in {"person", "object"}:
+            person = self._detection_for_referent(referent, "person")
+        if person is None:
+            person = self._focus_detection(people)
+
+        activity = None
+        if activities:
+            if person is not None:
+                matching = [
+                    item
+                    for item in activities
+                    if self._box_iou(item.box, person.box) >= 0.2
+                ]
+                if matching:
+                    activity = max(matching, key=lambda item: item.confidence)
+            elif referent is None:
+                activity = max(activities, key=lambda item: item.confidence)
+
+        if activity is not None and activity.label not in {"", "unknown"}:
+            where = {
+                "left": "on your left",
+                "right": "on your right",
+                "ahead": "ahead",
+            }[activity.position]
+            distance = ""
+            if self.last_frame is not None and self.last_frame.image is not None:
+                distance = distance_speech(
+                    self.camera.distance_m(
+                        activity.box,
+                        self.last_frame.width,
+                        self.last_frame.height,
+                    )
                 )
+            if activity.label == "fallen":
+                if activity.confidence >= 0.55:
+                    reply = f"The person {where} may have fallen."
+                else:
+                    reply = "I can't tell whether the person has fallen."
+            else:
+                verb = {
+                    "walking": "walking",
+                    "standing": "standing",
+                    "sitting": "sitting",
+                    "waving": "waving",
+                }.get(activity.label, activity.label)
+                distance_part = f", {distance}," if distance else ","
+                reply = f"The person {where}{distance_part} is {verb}."
+            if person is not None:
+                self._remember_person(person, reply)
+            return reply
+
+        # Pose rules abstained (weak/ambiguous keypoints or no pose model).
+        # A real VLM can still give one simple sentence about the person crop.
+        frame = self.last_frame
+        if (
+            self.describer.name != "fake"
+            and not self.describer.error
+            and frame is not None
+            and frame.image is not None
+        ):
+            crop = self._crop(frame, person) if person is not None else frame.image
+            question = (
+                (text or "What is the person doing?").strip()
+                + " Answer in one simple sentence, at most 12 words. Only "
+                "describe what is clearly visible."
             )
-        if activity.label == "fallen":
-            if activity.confidence >= 0.55:
-                return f"The person {where} may have fallen."
-            return "I can't tell whether the person has fallen."
-        if activity.label == "unknown":
-            return "I can't tell what the person is doing."
-        verb = {
-            "walking": "walking",
-            "standing": "standing",
-            "sitting": "sitting",
-            "waving": "waving",
-        }.get(activity.label, activity.label)
-        distance_part = f", {distance}," if distance else ","
-        return f"The person {where}{distance_part} is {verb}."
+            question = self._with_memory_context(question)
+            await self.speaker.earcon(
+                self.earcons.ping(), volume=self.settings.alert_volume
+            )
+            try:
+                answer = await self._run_model(
+                    lambda: self.describer.describe(
+                        DescribeRequest(
+                            image=crop,
+                            question=question,
+                            hint="person",
+                            detail=self.settings.vlm_detail,
+                        )
+                    ),
+                    30.0,
+                )
+            except ModelBusyError:
+                return "I'm still working on the last picture. Please wait."
+            except DescriberError:
+                answer = ""
+            except Exception:
+                traceback.print_exc()
+                answer = ""
+            if answer and not self._unusable_description(answer):
+                if person is not None:
+                    self._remember_person(person, answer)
+                return answer
+        return "I can't tell what the person is doing."
 
     async def _describe_light(self) -> str:
         """Read the pedestrian signal; never turn a colour into permission."""
@@ -2031,6 +2372,311 @@ class Assistant:
                 "measure a kerb or a slope reliably."
             )
         return "I can't tell whether the ground changes ahead."
+
+    # ------------------------------------------------- counting / time / scene state
+
+    @staticmethod
+    def _plural(word: str) -> str:
+        lowered = word.lower()
+        if lowered in {"person", "people"}:
+            return "people"
+        if lowered.endswith(("s", "x", "z", "ch", "sh")):
+            return word if lowered.endswith("s") else word + "es"
+        if lowered.endswith("y") and len(word) > 1 and word[-2].lower() not in "aeiou":
+            return word[:-1] + "ies"
+        return word + "s"
+
+    def _describe_count(self, request: Request) -> str:
+        """Count matching detector boxes; hedge when any box is low confidence."""
+        target = request.target or ""
+        if not target:
+            return "What should I count?"
+        canonical = canonical_object(target) or target.lower()
+        label = "person" if canonical == "person" else speakable(canonical)
+        noun = label if label else target
+        plural = self._plural(noun)
+        matches: list[Detection] = []
+        for detection in self.scene.detections:
+            detected = canonical_object(detection.label) or detection.label
+            spoken = canonical_object(speakable(detection.label)) or speakable(
+                detection.label
+            )
+            if canonical in {detected, spoken}:
+                matches.append(detection)
+        if not matches:
+            return f"I don't see any {plural}."
+        count = len(matches)
+        uncertain = any(
+            detection.score < self.UNCERTAIN_SCORE for detection in matches
+        )
+        word = noun if count == 1 else plural
+        if uncertain:
+            return f"I am not sure, but it could be {count} {word}."
+        verb = "is" if count == 1 else "are"
+        return f"There {verb} {count} {word}."
+
+    @staticmethod
+    def _describe_time() -> str:
+        clock = time.strftime("%I:%M %p", time.localtime()).lstrip("0")
+        return f"It is {clock}."
+
+    def _describe_brightness(self, request: Request, text: str = "") -> str:
+        frame = self.last_frame
+        if frame is None or frame.image is None:
+            return "I don't have a picture right now."
+        image = frame.image
+        if image.ndim == 2:
+            gray = image.astype(np.float32)
+        else:
+            b = image[:, :, 0].astype(np.float32)
+            g = image[:, :, 1].astype(np.float32)
+            r = image[:, :, 2].astype(np.float32)
+            gray = 0.114 * b + 0.587 * g + 0.299 * r
+        brightness = float(np.mean(gray))
+        if brightness < 45.0:
+            level = "dark"
+        elif brightness < 105.0:
+            level = "dim"
+        else:
+            level = "bright"
+        lowered = normalize(text)
+        asked = next(
+            (word for word in ("bright", "dark", "dim") if word in lowered),
+            None,
+        )
+        if asked is not None:
+            yes = level == asked
+            return f"{'Yes' if yes else 'No'}, it looks {level} here."
+        return f"It looks {level} here."
+
+    def _describe_crowd(self) -> str:
+        frame = self.last_frame
+        if frame is None or frame.image is None:
+            return "I don't have a picture right now."
+        people = [
+            detection
+            for detection in self.scene.detections
+            if detection.label == "person"
+        ]
+        count = len(people)
+        if count == 0:
+            return "No, it does not look crowded: I don't see anyone."
+        uncertain = any(
+            detection.score < self.UNCERTAIN_SCORE for detection in people
+        )
+        word = "person" if count == 1 else "people"
+        if uncertain:
+            return (
+                f"I am not sure, but it could be crowded: I can see {count} {word}."
+            )
+        if count >= 4:
+            return f"Yes, it looks crowded: I can see {count} people."
+        return f"No, it does not look crowded: I can see {count} {word}."
+
+    # ----------------------------------------------------------- reading / reason
+
+    def _mentioned_detection(self, text: str) -> Detection | None:
+        """Only a detection whose label is explicitly named in the question."""
+        lowered = normalize(text)
+        for detection in self.scene.detections:
+            for label in (detection.label, speakable(detection.label)):
+                if label and label.lower() in lowered:
+                    return detection
+        return None
+
+    async def _read_from_ocr(self, image) -> list:
+        if not self.text_reader.available():
+            return []
+        return await asyncio.to_thread(self.text_reader.read, image)
+
+    async def _handle_read(self, request: Request, text: str) -> str:
+        """OCR-first reading: labels, dates, mail, menus, screens, plates."""
+        frame = self.last_frame
+        if frame is None or frame.image is None:
+            return "I don't have a picture right now."
+        if self.text_reader.available():
+            try:
+                lines = await self._read_from_ocr(frame.image)
+            except Exception:  # pragma: no cover - optional OCR failure
+                traceback.print_exc()
+                lines = []
+            answer = answer_read_question(text, lines, request.target)
+            if answer:
+                print(
+                    f"[ocr] {join_text(lines)[:120]!r} -> {answer!r}",
+                    flush=True,
+                )
+                self.memory.remember(
+                    Referent(
+                        kind="text",
+                        label=request.target or "text",
+                        detail=answer,
+                    )
+                )
+                return answer
+        # No OCR text: the VLM can still reason about a picture of a label,
+        # screen or package, but it is the slower fallback.
+        if self.describer.name == "fake" or self.describer.error:
+            if not self.text_reader.available():
+                return "Text reading is not available on this device."
+            return "I can't read any text clearly. Move closer and hold steady."
+
+        detection = self._mentioned_detection(text)
+        crop = self._crop(frame, detection) if detection else frame.image
+        question = (
+            f"{text.strip()} Answer in one short sentence, at most 15 words. "
+            "If there is readable text, read the key words; if not, say what "
+            "is visible. Never guess."
+        )
+        await self.speaker.earcon(
+            self.earcons.ping(), volume=self.settings.alert_volume
+        )
+        try:
+            answer = await self._run_model(
+                lambda: self.describer.describe(
+                    DescribeRequest(
+                        image=crop,
+                        question=question,
+                        hint=detection.label if detection else None,
+                        detail=self.settings.vlm_detail,
+                    )
+                ),
+                30.0,
+            )
+        except ModelBusyError:
+            return "I'm still working on the last picture. Please wait."
+        except DescriberError:
+            answer = ""
+        except Exception:
+            traceback.print_exc()
+            answer = ""
+        if not answer:
+            return "I can't read any text clearly. Move closer and hold steady."
+        return answer
+
+    async def _handle_reason(self, request: Request, text: str) -> str:
+        """VLM reasoning for colour/stain/clothing/appliance/location checks."""
+        frame = self.last_frame
+        if frame is None or frame.image is None:
+            return "I don't have a picture right now."
+        if self.describer.name == "fake" or self.describer.error:
+            return (
+                "I can't reason about this picture without the vision model."
+            )
+        lowered = normalize(text)
+        # A spatial question ("what's behind this person?") needs the whole
+        # frame; cropping the named object would cut off the answer.
+        relational = any(
+            phrase in lowered
+            for phrase in (
+                "behind",
+                "next to",
+                "beside",
+                "under",
+                "below",
+                "underneath",
+                "above",
+                "over",
+                "around",
+                "across from",
+                "to the left of",
+                "to the right of",
+                "in front of",
+                " near ",
+            )
+        )
+        referent = self._referent_for(request, text)
+        if relational:
+            detection = None
+        elif referent is not None and referent.kind in {"person", "object"}:
+            detection = self._detection_for_referent(referent)
+            if detection is None:
+                people = [
+                    item
+                    for item in self.scene.detections
+                    if item.label == "person"
+                ]
+                detection = self._focus_detection(people) if people else None
+        elif set(lowered.split()) & {
+            "he",
+            "him",
+            "she",
+            "her",
+            "they",
+            "them",
+            "person",
+            "man",
+            "woman",
+            "boy",
+            "girl",
+            "guy",
+            "lady",
+        }:
+            people = [
+                item
+                for item in self.scene.detections
+                if item.label == "person"
+            ]
+            detection = self._focus_detection(people) if people else None
+        else:
+            detection = self._mentioned_detection(text)
+        crop = self._crop(frame, detection) if detection else frame.image
+        caution = ""
+        if any(
+            word in lowered
+            for word in (
+                "stove",
+                "oven",
+                "iron",
+                "locked",
+                "blinds",
+                "curtains",
+                "store open",
+                "shop open",
+                "door",
+                "window",
+                "clean",
+                "dirty",
+                "spill",
+                "spills",
+                "floor",
+            )
+        ):
+            caution = (
+                " If the state is not clearly visible, say you cannot tell; "
+                "do not guess."
+            )
+        question = (
+            f"{text.strip()} Answer about the image in one short sentence, at "
+            f"most 15 words. Only say what is clearly visible.{caution}"
+        )
+        question = self._with_memory_context(question)
+        await self.speaker.earcon(
+            self.earcons.ping(), volume=self.settings.alert_volume
+        )
+        try:
+            answer = await self._run_model(
+                lambda: self.describer.describe(
+                    DescribeRequest(
+                        image=crop,
+                        question=question,
+                        hint=detection.label if detection else None,
+                        detail=self.settings.vlm_detail,
+                    )
+                ),
+                30.0,
+            )
+        except ModelBusyError:
+            return "I'm still working on the last picture. Please wait."
+        except DescriberError:
+            answer = ""
+        except Exception:
+            traceback.print_exc()
+            answer = ""
+        if not answer:
+            return "I can't tell from this picture."
+        self._remember_reason_result(text, answer, detection, referent)
+        return answer
 
     # ----------------------------------------------------------- sign / place
 
@@ -2243,16 +2889,49 @@ class Assistant:
 
     # ---------------------------------------------------------------- describe
 
+    def _focus_detection(self, detections: list[Detection]) -> Detection | None:
+        """Prefer a centred object; otherwise the largest one."""
+        if not detections:
+            return None
+        pool = detections
+        frame = self.last_frame
+        if frame is not None and frame.width > 0 and frame.height > 0:
+            width, height = float(frame.width), float(frame.height)
+            centre_x = width / 2.0
+            centre_y = height / 2.0
+
+            def central(item: Detection) -> bool:
+                box = item.box
+                contains_centre = (
+                    box.x1 <= centre_x <= box.x2
+                    and box.y1 <= centre_y <= box.y2
+                )
+                cx = box.center_x / width
+                cy = box.center_y / height
+                in_central_band = (
+                    1.0 / 3.0 <= cx <= 2.0 / 3.0
+                    and 1.0 / 3.0 <= cy <= 2.0 / 3.0
+                )
+                return contains_centre or in_central_band
+
+            centred = [item for item in detections if central(item)]
+            if centred:
+                pool = centred
+        return max(
+            pool,
+            key=lambda item: item.box.width * item.box.height,
+        )
+
     def _pick_detection(self, target: str | None) -> Detection | None:
         if not self.scene.detections:
             return None
         if target is None:
-            return max(
-                self.scene.detections,
-                key=lambda item: item.box.height,
-            )
+            # "What is this?" focuses on an object at the camera centre when
+            # one is there (the user is pointing the camera at it); otherwise
+            # the largest detected object is the main subject.
+            return self._focus_detection(self.scene.detections)
         wanted = canonical_target(target)
-        best: Detection | None = None
+        matches: list[Detection] = []
         best_score = 0.0
         for detection in self.scene.detections:
             # Compare the COCO label and its spoken form: memory may hold
@@ -2263,9 +2942,15 @@ class Assistant:
             )
             if wanted in detection.label or detection.label in wanted:
                 score = max(score, 0.9)
-            if score > best_score:
-                best_score, best = score, detection
-        return best if best_score >= 0.6 else None
+            if score > best_score + 1e-9:
+                best_score, matches = score, [detection]
+            elif abs(score - best_score) <= 1e-9:
+                matches.append(detection)
+        if best_score < 0.6 or not matches:
+            return None
+        if len(matches) > 1:
+            return self._focus_detection(matches)
+        return matches[0]
 
     async def _answer_question(self, text: str) -> str:
         """VLM fallback for free-form questions about the current picture.
@@ -2373,14 +3058,15 @@ class Assistant:
         finally:
             self._describe_active = False
 
-    async def _detection_verified(
+    async def _detection_check(
         self, target: str, detection: Detection, frame: Frame
-    ) -> bool:
+    ) -> tuple[bool, bool]:
+        """Return (verified, certain) for one detector box."""
         exact = canonical_target(target) == detection.label
-        if exact and detection.score >= 0.60:
-            return True
+        if exact and detection.score >= self.UNCERTAIN_SCORE:
+            return True, True
         if not self.clip.available():
-            return True
+            return True, exact and detection.score >= self.UNCERTAIN_SCORE
         try:
             embedding = await asyncio.to_thread(
                 self.clip.embed_text, canonical_target(target) or target
@@ -2390,15 +3076,30 @@ class Assistant:
             )
         except Exception:
             traceback.print_exc()
-            return True
+            return True, exact and detection.score >= self.UNCERTAIN_SCORE
         threshold = max(0.15, self.settings.clip_threshold * 0.75)
+        verified = score >= threshold
+        # Both models should agree for a confident answer: a low YOLO box
+        # confirmed by a strong CLIP score is enough, a marginal CLIP score
+        # keeps the answer hedged ("It could be...").
+        certain = verified and (
+            score >= self.settings.clip_threshold
+            or detection.score >= self.UNCERTAIN_SCORE
+        )
         print(
             f"[verify] {target!r}: yolo {detection.label} "
             f"{detection.score:.2f}, clip {score:.2f} "
-            f"({'keep' if score >= threshold else 'reject'})",
+            f"({'keep' if verified else 'reject'}"
+            f"{', certain' if certain else ', uncertain'})",
             flush=True,
         )
-        return score >= threshold
+        return verified, certain
+
+    async def _detection_verified(
+        self, target: str, detection: Detection, frame: Frame
+    ) -> bool:
+        verified, _certain = await self._detection_check(target, detection, frame)
+        return verified
 
     async def _locate(self, target: str | None, yes_no: bool) -> str:
         """Answer "is there a cup?" / "where is the cup?" from live frames.
@@ -2415,17 +3116,18 @@ class Assistant:
                 await asyncio.sleep(0.25)
 
         frame = self.last_frame
-        if (
-            detection is not None
-            and target
-            and frame is not None
-            and not await self._detection_verified(target, detection, frame)
-        ):
-            detection = None
+        certain = True
+        if detection is not None and target and frame is not None:
+            verified, certain = await self._detection_check(
+                target, detection, frame
+            )
+            if not verified:
+                detection = None
         if detection is None and target and frame is not None:
             clip_hit = await self._clip_position(target)
             if clip_hit is not None:
                 position, _score = clip_hit
+                clip_uncertain = _score < self.settings.clip_threshold + 0.04
                 where = {
                     "left": "on your left",
                     "right": "on your right",
@@ -2443,7 +3145,16 @@ class Assistant:
                 if yes_no:
                     article = self._article_for(wanted)
                     prefix = f"{article} " if article else ""
+                    if clip_uncertain:
+                        return (
+                            f"It could be {prefix}{wanted}, {where}; "
+                            "I am not sure."
+                        )
                     return f"Yes, I can see {prefix}{wanted}, {where}."
+                if clip_uncertain:
+                    return (
+                        f"I am not sure, but it could be the {wanted} {where}."
+                    )
                 return f"The {wanted} is {where}."
 
         if detection is None or frame is None:
@@ -2467,7 +3178,7 @@ class Assistant:
         position = position_word(pan_of(detection.box, frame.width))
         self.memory.remember(
             Referent(
-                kind="object",
+                kind="person" if detection.label == "person" else "object",
                 label=label,
                 box=detection.box,
                 position=position,
@@ -2489,7 +3200,17 @@ class Assistant:
         if yes_no:
             article = self._article_for(label)
             prefix = f"{article} " if article else ""
+            if not certain:
+                return (
+                    f"It could be {prefix}{label}, {range_speech}, {where}; "
+                    "I am not sure."
+                )
             return f"Yes, {prefix}{label}, {range_speech}, {where}."
+        if not certain:
+            return (
+                f"I am not sure, but it could be the {label} "
+                f"{range_speech}, {where}."
+            )
         return f"The {label} is {range_speech}, {where}."
 
     @staticmethod
@@ -2679,18 +3400,43 @@ class Assistant:
             return result
 
     async def _describe(
-        self, target: str | None, asked: str = "", full_frame: bool = False
+        self,
+        target: str | None,
+        asked: str = "",
+        full_frame: bool = False,
+        referent: Referent | None = None,
     ) -> str:
         frame = self.last_frame
         if frame is None or frame.image is None:
             return "I don't have a picture right now."
-        detection = None if full_frame else self._pick_detection(target)
+        if target and target.strip().lower() in {
+            "he",
+            "him",
+            "she",
+            "her",
+            "they",
+            "them",
+            "himself",
+            "herself",
+            "themselves",
+        }:
+            target = "person"
+        if referent is not None and not full_frame:
+            detection = self._detection_for_referent(referent, target)
+            if detection is None:
+                detection = self._pick_detection(target)
+        else:
+            detection = None if full_frame else self._pick_detection(target)
+        detection_certain = True
         # A fuzzy label match is not proof. Verify a low-confidence or
         # non-exact crop with MobileCLIP2 before describing it, exactly as
         # LOCATE does; a rejected detection can still be found by the
         # open-vocabulary fallback below.
         if detection is not None and target and not full_frame:
-            if not await self._detection_verified(target, detection, frame):
+            verified, detection_certain = await self._detection_check(
+                target, detection, frame
+            )
+            if not verified:
                 detection = None
         clip_position: str | None = None
         clip_score = 0.0
@@ -2707,7 +3453,14 @@ class Assistant:
             if clip_hit is not None:
                 clip_position, clip_score = clip_hit
         if detection is None and target and clip_position is None and not full_frame:
-            return f"I can't see {self._with_article(target)} in front of me."
+            # "Tell me about the sofa" / "what colour is this shirt?" names
+            # something YOLO cannot box or CLIP did not confirm. A real VLM can
+            # still answer from the whole frame; with the template describer
+            # keep the honest "can't see" reply.
+            if self.describer.name != "fake":
+                full_frame = True
+            else:
+                return f"I can't see {self._with_article(target)} in front of me."
 
         crop = (
             self._crop(frame, detection)
@@ -2723,6 +3476,7 @@ class Assistant:
             if target
             else "Describe what you see in one short sentence."
         )
+        question = self._with_memory_context(question)
         if full_frame and any(
             phrase in question.lower()
             for phrase in ("room", "place", "where am i", "where are we")
@@ -2784,10 +3538,23 @@ class Assistant:
                 if detection
                 else NO_MODEL_TEXT
             )
+        uncertain = (
+            (detection is not None and not detection_certain)
+            or (
+                clip_position is not None
+                and clip_score
+                < max(0.18, self.settings.clip_threshold - 0.02) + 0.04
+            )
+        )
+        if uncertain and answer and not answer.lower().startswith(
+            ("it could be", "i am not sure")
+        ):
+            answer = f"It could be. {answer}"
         if detection is not None:
+            kind = "person" if detection.label == "person" else "object"
             self.memory.remember(
                 Referent(
-                    kind="object",
+                    kind=kind,
                     label=speakable(detection.label),
                     box=detection.box,
                     position=position_word(pan_of(detection.box, frame.width)),
@@ -2797,9 +3564,14 @@ class Assistant:
                 )
             )
         elif clip_position is not None and target:
+            kind = (
+                "person"
+                if canonical_object(target) == "person"
+                else "object"
+            )
             self.memory.remember(
                 Referent(
-                    kind="object",
+                    kind=kind,
                     label=target,
                     position=clip_position,
                     detail=f"open-vocabulary match {clip_score:.2f}",
@@ -3059,6 +3831,7 @@ class Assistant:
             )
         if self.settings.ocr_backend != previous_ocr:
             self.text_reader = create_text_reader(self.settings.ocr_backend)
+            self.harness.text_reader = self.text_reader
         self.detector.confidence = self.settings.confidence
         if self.settings.describer != previous_describer:
             old_describer = self.describer
@@ -3144,6 +3917,7 @@ class Assistant:
             "wake": self.settings.wake_word if self.settings.wake_enabled else "",
             "wake_active": self._wake_task is not None
             and not self._wake_task.done(),
+            "alerts_enabled": self.settings.alerts_enabled,
             "hands_free": self.settings.hands_free,
             "settings_error": self.settings_error or "",
             "voice_db": self.last_voice_db,

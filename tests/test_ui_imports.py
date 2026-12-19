@@ -28,7 +28,7 @@ def test_bundled_paths_resolve():
     from adapters.paths import assets_dir, model_path
 
     assert assets_dir().name == "assets"
-    assert model_path("yolo11n", "yolo11n.onnx").name == "yolo11n.onnx"
+    assert model_path("yolo26n", "yolo26n.onnx").name == "yolo26n.onnx"
 
 
 def test_models_are_gitignored_but_documented():

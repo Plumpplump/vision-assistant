@@ -170,20 +170,24 @@ def read_prompt(kind: SignKind | None = None) -> str:
     if kind is SignKind.EXIT:
         return (
             "Read this MTR exit sign. Reply with the exit letter and the "
-            "place name, for example: Exit B, First Street."
+            "English place name only. If the words are not clearly visible, "
+            "reply: not clearly visible."
         )
     if kind is SignKind.BUS_STOP:
         return (
             "Read this bus stop sign. Reply with the English stop name and "
-            "route numbers only."
+            "route numbers only. If the words are not clearly visible, reply: "
+            "not clearly visible."
         )
     if kind is SignKind.DIRECTION:
         return (
-            "Read the largest words on this sign and the arrow direction. "
-            "Reply in one short line, for example: Trains, right."
+            "Read the largest words on this sign and any arrow direction. "
+            "Reply in one short line with the words and direction only. If "
+            "the words are not clearly visible, reply: not clearly visible."
         )
     return (
-        "Read the words on this sign. Reply with the words only, in one short line."
+        "Read the words on this sign. Reply with the words only, in one short "
+        "line. If the words are not clearly visible, reply: not clearly visible."
     )
 
 
@@ -227,6 +231,16 @@ def _exit_code(text: str) -> str | None:
         letter = BARE_LETTER_RE.search(stripped)
         if letter:
             return letter.group(1)
+    # OCR often returns the big exit letter before the word EXIT, e.g.
+    # "出 A 新翠花園 EXIT New Jade Gardens". Accept one standalone capital
+    # letter only on exit-looking text, never in ordinary prose ("exits").
+    if "exit" in stripped.lower() or "出口" in stripped:
+        standalone = re.search(r"(?<![A-Za-z0-9])([A-H](?:\d)?)(?![A-Za-z0-9])", stripped)
+        if standalone:
+            return standalone.group(1)
+        standalone = re.search(r"(?<![A-Za-z0-9])([K-Z](?:\d)?)(?![A-Za-z0-9])", stripped)
+        if standalone:
+            return standalone.group(1)
     return None
 
 
@@ -239,6 +253,23 @@ def _destination(text: str, exit_code: str | None) -> str | None:
             latin = _prefer_latin(rest)
             if latin:
                 return _limit_words(latin, MAX_DESTINATION_WORDS)
+        lowered = text.lower()
+        if "exit" in lowered:
+            index = lowered.rfind("exit")
+            for part in (text[index + 4 :], text[:index]):
+                cleaned = _strip_direction_prefix(
+                    part.strip(" :,-–—|")
+                )
+                # Drop a trailing standalone exit letter from the prefix half.
+                cleaned = re.sub(
+                    r"(?<![A-Za-z0-9])[A-Z](?:\d)?(?![A-Za-z0-9])",
+                    " ",
+                    cleaned,
+                    count=1,
+                )
+                latin = _prefer_latin(cleaned)
+                if latin:
+                    return _limit_words(latin, MAX_DESTINATION_WORDS)
     match = TO_RE.search(text)
     if match:
         candidate = _strip_direction_prefix(match.group(1))
@@ -416,7 +447,8 @@ def _read_answer(reading: SignReading, wanted_exit: str | None = None) -> str:
         return f"It says bus stop {reading.route}."
     if reading.text:
         if _has_latin(reading.text):
-            return f"It says: {_limit_words(reading.text, MAX_TEXT_WORDS)}."
+            latin = _prefer_latin(reading.text) or reading.text
+            return f"It says: {_limit_words(latin, MAX_TEXT_WORDS)}."
         return "I can't read the English text on this sign."
     return "I can't read the text clearly. Move closer and face the sign."
 

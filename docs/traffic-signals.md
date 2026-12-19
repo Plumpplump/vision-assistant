@@ -7,7 +7,7 @@ conflicts, without ever claiming that it is safe to cross. The crossing decision
 stays with the person, the tactile/audible signal and the cane.
 
 This note covers the classifier that reads a signal head. Approaching-vehicle
-warnings (YOLO11n + closing speed) and route guidance are separate.
+warnings (YOLO26n + closing speed) and route guidance are separate.
 
 ## Do not train and ship in one step
 
@@ -33,7 +33,7 @@ for every usable image. Rows marked `DO NOT TRAIN` are intentionally skipped by
 
 ## Two stages, not one model
 
-1. **Detector** — find a signal head in the frame. Start with YOLO11n's COCO
+1. **Detector** — find a signal head in the frame. Start with YOLO26n's COCO
    `traffic light` class plus an HSV/contour proposal for pedestrian housings;
    label the misses. A dedicated detector can replace this later.
 2. **Classifier** — read the crop into one of eight classes. A 2.5M-parameter

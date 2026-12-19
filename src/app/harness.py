@@ -38,6 +38,7 @@ from domain.harness import (
 )
 from domain.intents import Intent
 from domain.lexicon import SIGN_PROMPTS
+from domain.ocr import join_text, readable_lines
 from domain.signs import (
     SignKind,
     SignReading,
@@ -88,11 +89,13 @@ class ModelHarness:
         describer: Describer | None = None,
         signs: SignDetector | None = None,
         clip_threshold: float = 0.22,
+        text_reader=None,
     ) -> None:
         self.clip = clip
         self.describer = describer
         self.signs = signs or SignDetector()
         self.clip_threshold = clip_threshold
+        self.text_reader = text_reader
         self._sign_embeddings: dict[str, np.ndarray] | None = None
         self._clip_error = False
 
@@ -132,8 +135,8 @@ class ModelHarness:
                 fallback=True,
             )
 
-        if self._should_read(schema, reading):
-            reading, extra = self._read(image, reading, hint, steps, box)
+        if self._wants_reading(schema, reading):
+            reading, extra = self._read(image, reading, hint, steps, box, schema)
             evidence.extend(extra)
 
         if not reading.found or not self._clip_supports(reading):
@@ -183,8 +186,8 @@ class ModelHarness:
                 fallback=True,
             )
 
-        if self._should_read(schema, reading):
-            reading, extra = self._read(image, reading, hint, steps, box)
+        if self._wants_reading(schema, reading):
+            reading, extra = self._read(image, reading, hint, steps, box, schema)
             evidence.extend(extra)
 
         if not reading.found or not self._clip_supports(reading):
@@ -320,20 +323,20 @@ class ModelHarness:
                 return reading, evidence, "ahead", None
         return None, [], "ahead", None
 
-    def _should_read(self, schema: HarnessSchema, reading: SignReading) -> bool:
-        if self.describer is None or self.describer.name == "fake":
-            return False
-        if getattr(self.describer, "error", None):
-            return False
-        if schema.needs_read:
-            return True
-        if schema.needs_type and reading.kind is not SignKind.EXIT:
+    def _wants_reading(self, schema: HarnessSchema, reading: SignReading) -> bool:
+        if schema.needs_type and not schema.needs_read and reading.kind is not SignKind.EXIT:
             # "what type of sign is this?" / "is this a bus stop?" is answered
-            # by the shape + CLIP evidence; do not pay for a VLM pass. EXIT is
-            # the exception: the letter/destination is useful and lets a weak
-            # candidate be confirmed or rejected.
+            # by the shape + CLIP evidence; do not pay for an OCR/VLM pass.
             return False
-        return reading.kind in READ_KINDS
+        if schema.needs_read or reading.kind in READ_KINDS:
+            if self.text_reader is not None and self.text_reader.available():
+                return True
+            if self.describer is None or self.describer.name == "fake":
+                return False
+            if getattr(self.describer, "error", None):
+                return False
+            return True
+        return False
 
     def _clip_supports(self, reading: SignReading) -> bool:
         """Reject a weak heuristic candidate in an ordinary room.
@@ -367,9 +370,41 @@ class ModelHarness:
         hint: SignKind | None,
         steps: list[HarnessStep],
         box: Box | None,
+        schema: HarnessSchema | None = None,
     ) -> tuple[SignReading, list[Evidence]]:
-        """One VLM pass on the sign crop; merge its reading with the shape hint."""
+        """OCR first on the sign crop, then the VLM only if fields are missing."""
         crop = crop_sign(image, box) if box is not None else image
+        known = reading.kind is not SignKind.UNKNOWN
+        evidence: list[Evidence] = []
+        if self.text_reader is not None and self.text_reader.available():
+            try:
+                lines = self.text_reader.read(crop)
+            except Exception:
+                traceback.print_exc()
+                lines = []
+            filtered = readable_lines(lines, min_confidence=0.45, max_lines=8)
+            joined = join_text(lines)
+            if joined:
+                merged = self._merge_ocr(reading, joined, hint)
+                steps.append(
+                    HarnessStep(
+                        "ocr",
+                        "read",
+                        f"{merged.kind.value}: {merged.text[:60]!r}",
+                        merged.confidence,
+                    )
+                )
+                evidence.append(
+                    Evidence("ocr", merged.kind.value, merged.confidence, joined[:80])
+                )
+                if self._ocr_complete(merged, schema):
+                    return merged, evidence
+                reading = merged
+
+        if self.describer is None or self.describer.name == "fake":
+            return reading, evidence
+        if getattr(self.describer, "error", None):
+            return reading, evidence
         known = reading.kind is not SignKind.UNKNOWN
         prompt = read_prompt(reading.kind if known else hint)
         try:
@@ -385,11 +420,11 @@ class ModelHarness:
             steps.append(
                 HarnessStep("vlm", "read", f"unavailable: {exc}", 0.0)
             )
-            return reading, []
+            return reading, evidence
         except Exception:
             traceback.print_exc()
             steps.append(HarnessStep("vlm", "read", "failed", 0.0))
-            return reading, []
+            return reading, evidence
 
         parsed = parse_sign_text(
             raw,
@@ -438,10 +473,78 @@ class ModelHarness:
             clip_support=reading.clip_support,
             confidence=max(reading.confidence, parsed.confidence),
         )
-        evidence = [
+        evidence.append(
             Evidence("vlm", parsed.kind.value, parsed.confidence, parsed.text[:80])
-        ]
+        )
         return merged, evidence
+
+    @staticmethod
+    def _merge_ocr(
+        reading: SignReading, text: str, hint: SignKind | None
+    ) -> SignReading:
+        parsed = parse_sign_text(
+            text,
+            hint=reading.kind if reading.kind is not SignKind.UNKNOWN else hint,
+        )
+        kind = reading.kind
+        if kind is SignKind.UNKNOWN:
+            kind = parsed.kind
+        elif (
+            parsed.kind in {SignKind.EXIT, SignKind.ENTRANCE, SignKind.BUS_STOP}
+            and parsed.kind is not kind
+            and (parsed.exit_code or parsed.station or parsed.route)
+        ):
+            kind = parsed.kind
+        return SignReading(
+            kind=kind,
+            # Prefer the English half when OCR returned bilingual lines.
+            text=parsed.text or text,
+            exit_code=parsed.exit_code or reading.exit_code,
+            destination=parsed.destination or reading.destination,
+            direction=parsed.direction or reading.direction,
+            station=parsed.station or reading.station,
+            platform=parsed.platform or reading.platform,
+            route=parsed.route or reading.route,
+            has_pole=reading.has_pole,
+            visible=parsed.visible,
+            clip_support=reading.clip_support,
+            confidence=max(reading.confidence, parsed.confidence),
+        )
+
+    @staticmethod
+    def _ocr_complete(
+        reading: SignReading, schema: HarnessSchema | None
+    ) -> bool:
+        """Whether the OCR text already contains what the question needs."""
+        text = (reading.text or "").lower()
+        if reading.kind is SignKind.EXIT:
+            return bool(reading.exit_code)
+        if reading.kind is SignKind.BUS_STOP:
+            return bool(
+                reading.route or "bus" in text or "stop" in text
+            )
+        if reading.kind is SignKind.DIRECTION:
+            return bool(
+                reading.direction
+                or reading.platform
+                or reading.station
+                or any(
+                    word in text
+                    for word in ("train", "platform", "towards", "exit")
+                )
+            )
+        if reading.kind is SignKind.ENTRANCE:
+            return bool(
+                reading.station
+                or "station" in text
+                or "mtr" in text
+            )
+        if reading.kind is SignKind.STREET:
+            return bool(text)
+        # Generic read: enough when OCR returned a meaningful phrase.
+        if schema is not None and schema.needs_read:
+            return len(text.split()) >= 1 and len(text) >= 2
+        return False
 
     # ------------------------------------------------------------------ clip
 

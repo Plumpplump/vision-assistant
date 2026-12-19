@@ -58,6 +58,35 @@ def test_sign_and_place_referents_are_typed():
     assert memory.resolve("it").label == "bus stop"
 
 
+def test_person_pronouns_resolve_to_the_last_person():
+    memory = ConversationMemory()
+    assert memory.resolve("he") is None
+    memory.remember(
+        Referent(
+            kind="person",
+            label="person",
+            box=Box(10, 10, 100, 200),
+            detail="A man in a blue shirt.",
+        )
+    )
+    for word in ("he", "him", "she", "her", "they", "them"):
+        assert memory.resolve(word).label == "person"
+    assert memory.resolve("him").detail == "A man in a blue shirt."
+    assert memory.resolve("him").box == Box(10, 10, 100, 200)
+
+
+def test_non_primary_count_does_not_replace_the_last_referent():
+    memory = ConversationMemory()
+    memory.remember(Referent(kind="person", label="person", detail="A man."))
+    memory.remember(
+        Referent(kind="count", label="cup", detail="There are 2 cups."),
+        primary=False,
+    )
+    assert memory.resolve("him").kind == "person"
+    assert memory.resolve("it").label == "person"
+    assert memory.last("count").detail == "There are 2 cups."
+
+
 def test_stale_referents_are_forgotten():
     memory = ConversationMemory(max_age=10.0)
     memory.observe([item("cup", 0.1)])

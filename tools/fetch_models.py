@@ -3,24 +3,23 @@
 
 """Populate ``src/assets/models`` for vision-assist.
 
-    python tools/fetch_models.py            # copy what exists, download the rest
+    python tools/fetch_models.py            # core models (offline demo)
+    python tools/fetch_models.py --vision   # + MobileCLIP2-S2 + SmolVLM2-500M
     python tools/fetch_models.py --verify   # also exercise each model once
     python tools/fetch_models.py --force    # refresh downloaded files
 
-Sources of truth:
+Everything is downloaded from canonical public sources, except Paradee/g2p
+which are copied from sibling projects when present. Runtime is fully offline;
+this script is only needed once during installation.
 
-    yolo11n           copy from ../schooluniform/src/assets/models, else HF
-    qwen3.5-0.8b      copy from ../schooluniform/src/assets/models, else HF
-    mobileclip2-b     copy from ../schooluniform/src/assets/models, else HF
-    paradee + g2p     copy from ../SAT-Words/src/assets, else HF / misaki
-    silero-vad        download (MIT)
-    asr-parakeet-110m download (CC-BY-4.0, NVIDIA)
+Model swaps (2026-12):
 
-The sibling copies are preferred because they avoid a large download, but every
-bundle also has a canonical Hugging Face source so a fresh checkout works
-without those projects. Models are large (about 1.5 GB with CLIP and the VLM),
-so nothing here is committed; ``src/assets/models`` is gitignored and packaging
-profiles decide what ships.
+* detection: YOLO26n ONNX (``onnx-community/yolo26n-ONNX``)
+* open-vocabulary search: MobileCLIP2-S2 fp16 ONNX (``AX1Y2JP/MobileCLIP2-S2-ONNX``)
+* vision-language: SmolVLM2-500M-Video-Instruct q4 ONNX
+* OCR: PP-OCRv6 small det + rec + mobile angle classifier
+* ground/surface/light helpers: Depth Anything V2 Small, SegFormer-B0,
+  Autoware pedestrian traffic light classifier
 """
 
 from __future__ import annotations
@@ -36,104 +35,84 @@ SRC = ROOT / "src"
 MODELS = SRC / "assets" / "models"
 
 SIBLINGS = Path.home() / "Coding" / "pyprojects"
-SCHOOLUNIFORM = SIBLINGS / "schooluniform" / "src" / "assets" / "models"
 SAT_WORDS = SIBLINGS / "SAT-Words" / "src" / "assets"
 
 HF = "https://huggingface.co"
 GITHUB = "https://raw.githubusercontent.com"
-# Remote fallbacks for bundles normally copied from the sibling projects.
-# They only fetch when the local file is absent (or --force is given), so a
-# custom sibling export is never silently replaced by the canonical one.
-FALLBACK_DOWNLOADS = [
-    # Detection. The ONNX export is the same Ultralytics YOLO11n graph used by
-    # the sibling project, with the COCO label map next to it.
-    (
-        "webnn/yolo11n",
-        "onnx/yolo11n.onnx",
-        "yolo11n/yolo11n.onnx",
-        "10.7 MB",
-        "AGPL-3.0 (Ultralytics)",
-    ),
-    (
-        "webnn/yolo11n",
-        "config.json",
-        "yolo11n/config.json",
-        "3 KB",
-        "AGPL-3.0 (Ultralytics)",
-    ),
-    # Speech output. Paradee + the misaki English lexicons.
-    (
-        "sahilmahendrakar/Paradee-8M-v1.3",
-        "onnx/paradee_int8.onnx",
-        "paradee/paradee_int8.onnx",
-        "8.5 MB",
-        "Apache-2.0",
-    ),
-    (
-        "sahilmahendrakar/Paradee-8M-v1.3",
-        "config.json",
-        "paradee/config.json",
-        "2 KB",
-        "Apache-2.0",
-    ),
-    (
-        "sahilmahendrakar/Paradee-8M-v1.3",
-        "LICENSE",
-        "paradee/LICENSE",
-        "11 KB",
-        "Apache-2.0",
-    ),
-]
+MODELSCOPE = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0"
 
-DOWNLOADS = [
-    # Person pose for actions/falls. The full float export is used; the int8
-    # export produced near-zero keypoint scores on our test crops.
+# Core downloads: detection, pose, speech, OCR and small navigation helpers.
+CORE_DOWNLOADS = [
+    # Detection: YOLO26n end-to-end NMS-free graph + COCO label map.
+    ("onnx-community/yolo26n-ONNX", "onnx/model.onnx", "yolo26n/yolo26n.onnx", "AGPL-3.0"),
+    ("onnx-community/yolo26n-ONNX", "config.json", "yolo26n/config.json", "AGPL-3.0"),
     (
-        "Xenova/movenet-singlepose-lightning",
-        "onnx/model.onnx",
-        "movenet/model.onnx",
-        "9 MB",
-        "Apache-2.0",
+        "onnx-community/yolo26n-ONNX",
+        "preprocessor_config.json",
+        "yolo26n/preprocessor_config.json",
+        "AGPL-3.0",
     ),
+    # Person pose (full float export; int8 keypoint scores collapsed).
+    ("Xenova/movenet-singlepose-lightning", "onnx/model.onnx", "movenet/model.onnx", "Apache-2.0"),
     # Speech gating.
-    (
-        "onnx-community/silero-vad",
-        "onnx/model_int8.onnx",
-        "silero-vad/silero_vad.onnx",
-        "0.6 MB",
-        "MIT",
-    ),
-    # Default ASR: offline TDT transducer, one pass per VAD sentence.
-    # Benchmarked on LibriSpeech dummy validation (73 clips, 481 s):
-    # WER 4.6 %, CER 1.6 %, RTF 0.055, ~1.8 s load — better than the streaming
-    # zipformer on both accuracy and speed. See docs/asr-benchmark.md.
+    ("onnx-community/silero-vad", "onnx/model_int8.onnx", "silero-vad/silero_vad.onnx", "MIT"),
+    # Default ASR: Parakeet TDT 110M int8 (offline, 4.6 % WER on the benchmark).
     (
         "akm9191/sherpa-onnx-parakeet-tdt-110m-int8",
         "encoder.int8.onnx",
         "asr-parakeet-110m/encoder.int8.onnx",
-        "131 MB",
         "CC-BY-4.0 (NVIDIA)",
     ),
     (
         "akm9191/sherpa-onnx-parakeet-tdt-110m-int8",
         "decoder.int8.onnx",
         "asr-parakeet-110m/decoder.int8.onnx",
-        "4.0 MB",
         "CC-BY-4.0 (NVIDIA)",
     ),
     (
         "akm9191/sherpa-onnx-parakeet-tdt-110m-int8",
         "joiner.int8.onnx",
         "asr-parakeet-110m/joiner.int8.onnx",
-        "1.4 MB",
         "CC-BY-4.0 (NVIDIA)",
     ),
     (
         "akm9191/sherpa-onnx-parakeet-tdt-110m-int8",
         "tokens.txt",
         "asr-parakeet-110m/tokens.txt",
-        "10 KB",
         "CC-BY-4.0 (NVIDIA)",
+    ),
+    # Relative depth for step/kerb questions (not metric distance).
+    (
+        "onnx-community/depth-anything-v2-small",
+        "onnx/model_quantized.onnx",
+        "depth-anything-v2-small/model_quantized.onnx",
+        "Apache-2.0",
+    ),
+    # Coarse road/pavement/stairs surface shares.
+    (
+        "Xenova/segformer-b0-finetuned-ade-512-512",
+        "onnx/model_quantized.onnx",
+        "segformer/model_quantized.onnx",
+        "Apache-2.0",
+    ),
+    (
+        "Xenova/segformer-b0-finetuned-ade-512-512",
+        "config.json",
+        "segformer/config.json",
+        "Apache-2.0",
+    ),
+    # Pedestrian traffic-light state classifier (never permission to cross).
+    (
+        "AutowareFoundation/traffic_light_classifier",
+        "ped_traffic_light_classifier_mobilenetv2_batch_1.onnx",
+        "traffic-light/ped_traffic_light.onnx",
+        "Apache-2.0",
+    ),
+    (
+        "AutowareFoundation/traffic_light_classifier",
+        "lamp_labels_ped.txt",
+        "traffic-light/lamp_labels_ped.txt",
+        "Apache-2.0",
     ),
 ]
 
@@ -144,207 +123,187 @@ OPTIONAL_DOWNLOADS = [
         "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
         "encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx",
         "asr-zipformer-en/encoder.int8.onnx",
-        "71 MB",
         "Apache-2.0",
     ),
     (
         "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
         "decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx",
         "asr-zipformer-en/decoder.int8.onnx",
-        "1.3 MB",
         "Apache-2.0",
     ),
     (
         "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
         "joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx",
         "asr-zipformer-en/joiner.int8.onnx",
-        "1.0 MB",
         "Apache-2.0",
     ),
     (
         "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
         "tokens.txt",
         "asr-zipformer-en/tokens.txt",
-        "5 KB",
         "Apache-2.0",
     ),
 ]
 
-# English G2P data lives in the misaki repository rather than on Hugging Face.
+# Optional open-vocabulary search + vision-language description (--vision).
+VISION_DOWNLOADS = [
+    # MobileCLIP2-S2 fp16: same canonical layout as the app expects
+    # (image.onnx = vision tower, text.onnx = text tower, tokenizer.json).
+    (
+        "AX1Y2JP/MobileCLIP2-S2-ONNX",
+        "onnx/vision_model_fp16.onnx",
+        "mobileclip2-s2/image.onnx",
+        "apple-amlr",
+    ),
+    (
+        "AX1Y2JP/MobileCLIP2-S2-ONNX",
+        "onnx/text_model_fp16.onnx",
+        "mobileclip2-s2/text.onnx",
+        "apple-amlr",
+    ),
+    ("AX1Y2JP/MobileCLIP2-S2-ONNX", "tokenizer.json", "mobileclip2-s2/tokenizer.json", "apple-amlr"),
+    (
+        "AX1Y2JP/MobileCLIP2-S2-ONNX",
+        "preprocessor_config.json",
+        "mobileclip2-s2/preprocessor_config.json",
+        "apple-amlr",
+    ),
+    (
+        "AX1Y2JP/MobileCLIP2-S2-ONNX",
+        "open_clip_config.json",
+        "mobileclip2-s2/open_clip_config.json",
+        "apple-amlr",
+    ),
+    ("AX1Y2JP/MobileCLIP2-S2-ONNX", "LICENSE", "mobileclip2-s2/LICENSE", "apple-amlr"),
+    # SmolVLM2-500M-Video-Instruct q4 ONNX: decoder + embedding + vision encoder.
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "onnx/decoder_model_merged_q4.onnx",
+        "smolvlm2-500m/decoder_model_merged_q4.onnx",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "onnx/embed_tokens_q4.onnx",
+        "smolvlm2-500m/embed_tokens_q4.onnx",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "onnx/vision_encoder_q4.onnx",
+        "smolvlm2-500m/vision_encoder_q4.onnx",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "tokenizer.json",
+        "smolvlm2-500m/tokenizer.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "config.json",
+        "smolvlm2-500m/config.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "generation_config.json",
+        "smolvlm2-500m/generation_config.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "preprocessor_config.json",
+        "smolvlm2-500m/preprocessor_config.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "processor_config.json",
+        "smolvlm2-500m/processor_config.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "chat_template.json",
+        "smolvlm2-500m/chat_template.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "special_tokens_map.json",
+        "smolvlm2-500m/special_tokens_map.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "tokenizer_config.json",
+        "smolvlm2-500m/tokenizer_config.json",
+        "Apache-2.0",
+    ),
+    (
+        "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+        "added_tokens.json",
+        "smolvlm2-500m/added_tokens.json",
+        "Apache-2.0",
+    ),
+]
+
+# English G2P data from misaki + PP-OCRv6-small models from RapidOCR.
 DIRECT_DOWNLOADS = [
     (
         f"{GITHUB}/hexgrad/misaki/main/misaki/data/{name}",
         f"g2p/{name}",
-        "3 MB",
         "Apache-2.0",
     )
     for name in ("us_gold.json", "us_silver.json", "gb_gold.json", "gb_silver.json")
+] + [
+    (
+        f"{MODELSCOPE}/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
+        "ppocr-v6-small/PP-OCRv6_det_small.onnx",
+        "Apache-2.0",
+    ),
+    (
+        f"{MODELSCOPE}/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx",
+        "ppocr-v6-small/PP-OCRv6_rec_small.onnx",
+        "Apache-2.0",
+    ),
+    (
+        f"{MODELSCOPE}/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "ppocr-v6-small/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "Apache-2.0",
+    ),
 ]
 
-# Optional open-vocabulary search + vision-language description (--vision).
-# MobileCLIP's export names the image tower visual.onnx; it is stored under the
-# app's canonical name. ONNX Runtime resolves the external data through the
-# filename embedded in the graph, so visual.onnx.data keeps that name.
-VISION_DOWNLOADS = [
+# Remote fallbacks for bundles normally copied from sibling projects.
+FALLBACK_DOWNLOADS = [
     (
-        "RuteNL/MobileCLIP2-B-OpenCLIP-ONNX",
-        "visual.onnx",
-        "mobileclip2-b/image.onnx",
-        "1.4 MB",
-        "apple-amlr",
-    ),
-    (
-        "RuteNL/MobileCLIP2-B-OpenCLIP-ONNX",
-        "visual.onnx.data",
-        "mobileclip2-b/visual.onnx.data",
-        "345 MB",
-        "apple-amlr",
-    ),
-    (
-        "RuteNL/MobileCLIP2-B-OpenCLIP-ONNX",
-        "text.onnx",
-        "mobileclip2-b/text.onnx",
-        "1.5 MB",
-        "apple-amlr",
-    ),
-    (
-        "RuteNL/MobileCLIP2-B-OpenCLIP-ONNX",
-        "text.onnx.data",
-        "mobileclip2-b/text.onnx.data",
-        "254 MB",
-        "apple-amlr",
-    ),
-    (
-        "RuteNL/MobileCLIP2-B-OpenCLIP-ONNX",
-        "tokenizer.json",
-        "mobileclip2-b/tokenizer.json",
-        "3.6 MB",
-        "apple-amlr",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "onnx/decoder_model_merged_q4.onnx",
-        "qwen3.5-0.8b/onnx/decoder_model_merged_q4.onnx",
-        "0.9 MB",
+        "sahilmahendrakar/Paradee-8M-v1.3",
+        "onnx/paradee_int8.onnx",
+        "paradee/paradee_int8.onnx",
         "Apache-2.0",
     ),
     (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "onnx/decoder_model_merged_q4.onnx_data",
-        "qwen3.5-0.8b/onnx/decoder_model_merged_q4.onnx_data",
-        "485 MB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "onnx/embed_tokens_q4.onnx",
-        "qwen3.5-0.8b/onnx/embed_tokens_q4.onnx",
-        "1 KB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "onnx/embed_tokens_q4.onnx_data",
-        "qwen3.5-0.8b/onnx/embed_tokens_q4.onnx_data",
-        "163 MB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "onnx/vision_encoder_q4.onnx",
-        "qwen3.5-0.8b/onnx/vision_encoder_q4.onnx",
-        "0.2 MB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "onnx/vision_encoder_q4.onnx_data",
-        "qwen3.5-0.8b/onnx/vision_encoder_q4.onnx_data",
-        "68 MB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "tokenizer.json",
-        "qwen3.5-0.8b/tokenizer.json",
-        "19 MB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
+        "sahilmahendrakar/Paradee-8M-v1.3",
         "config.json",
-        "qwen3.5-0.8b/config.json",
-        "3 KB",
+        "paradee/config.json",
         "Apache-2.0",
     ),
     (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "generation_config.json",
-        "qwen3.5-0.8b/generation_config.json",
-        "0.3 KB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "preprocessor_config.json",
-        "qwen3.5-0.8b/preprocessor_config.json",
-        "0.4 KB",
-        "Apache-2.0",
-    ),
-    (
-        "onnx-community/Qwen3.5-0.8B-ONNX",
-        "chat_template.jinja",
-        "qwen3.5-0.8b/chat_template.jinja",
-        "8 KB",
+        "sahilmahendrakar/Paradee-8M-v1.3",
+        "LICENSE",
+        "paradee/LICENSE",
         "Apache-2.0",
     ),
 ]
 
 COPIES = [
-    # (source dir, destination dir, files)
-    (SCHOOLUNIFORM / "yolo11n", MODELS / "yolo11n", ("yolo11n.onnx", "config.json")),
     (SAT_WORDS / "paradee", MODELS / "paradee", ("paradee_int8.onnx", "config.json", "LICENSE")),
     (
         SAT_WORDS / "g2p",
         MODELS / "g2p",
         ("us_gold.json", "us_silver.json", "gb_gold.json", "gb_silver.json"),
-    ),
-]
-
-OPTIONAL_COPIES = [
-    (
-        SCHOOLUNIFORM / "mobileclip2-b",
-        MODELS / "mobileclip2-b",
-        (
-            "image.onnx",
-            "image.onnx.data",
-            "visual.onnx.data",
-            "text.onnx",
-            "text.onnx.data",
-            "config.json",
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "vocab.json",
-            "merges.txt",
-        ),
-    ),
-    (
-        SCHOOLUNIFORM / "qwen3.5-0.8b",
-        MODELS / "qwen3.5-0.8b",
-        (
-            "onnx/decoder_model_merged_q4.onnx",
-            "onnx/decoder_model_merged_q4.onnx_data",
-            "onnx/embed_tokens_q4.onnx",
-            "onnx/embed_tokens_q4.onnx_data",
-            "onnx/vision_encoder_q4.onnx",
-            "onnx/vision_encoder_q4.onnx_data",
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "config.json",
-            "generation_config.json",
-            "preprocessor_config.json",
-            "chat_template.jinja",
-        ),
     ),
 ]
 
@@ -368,12 +327,13 @@ def copy_group(source: Path, destination: Path, names: tuple[str, ...], force: b
         print(f"  copy  {destination.name}/{name}")
 
 
-# Exact byte counts, so a model upgrade replaces stale files. Without this a
-# repo that keeps the same filenames (as the zipformer releases do) would be
-# silently skipped and the app would run the previous model.
+# Exact byte counts, so a model upgrade replaces stale files.
 EXPECTED_BYTES: dict[str, int] = {
-    "yolo11n/yolo11n.onnx": 10720228,
-    "yolo11n/config.json": 3184,
+    # detection / pose / speech
+    "yolo26n/yolo26n.onnx": 9890454,
+    "yolo26n/config.json": 3264,
+    "yolo26n/preprocessor_config.json": 251,
+    "movenet/model.onnx": 9413268,
     "silero-vad/silero_vad.onnx": 639383,
     "asr-zipformer-en/encoder.int8.onnx": 71082637,
     "asr-zipformer-en/decoder.int8.onnx": 1307236,
@@ -390,22 +350,36 @@ EXPECTED_BYTES: dict[str, int] = {
     "g2p/us_silver.json": 3099517,
     "g2p/gb_gold.json": 2838552,
     "g2p/gb_silver.json": 3663898,
-    "mobileclip2-b/image.onnx": 1353486,
-    "mobileclip2-b/visual.onnx.data": 345440256,
-    "mobileclip2-b/text.onnx": 1477250,
-    "mobileclip2-b/text.onnx.data": 254017536,
-    "mobileclip2-b/tokenizer.json": 3642035,
-    "qwen3.5-0.8b/onnx/decoder_model_merged_q4.onnx": 876359,
-    "qwen3.5-0.8b/onnx/decoder_model_merged_q4.onnx_data": 485425152,
-    "qwen3.5-0.8b/onnx/embed_tokens_q4.onnx": 857,
-    "qwen3.5-0.8b/onnx/embed_tokens_q4.onnx_data": 162897920,
-    "qwen3.5-0.8b/onnx/vision_encoder_q4.onnx": 184854,
-    "qwen3.5-0.8b/onnx/vision_encoder_q4.onnx_data": 68267008,
-    "qwen3.5-0.8b/tokenizer.json": 19226111,
-    "qwen3.5-0.8b/config.json": 2849,
-    "qwen3.5-0.8b/generation_config.json": 248,
-    "qwen3.5-0.8b/preprocessor_config.json": 336,
-    "qwen3.5-0.8b/chat_template.jinja": 7755,
+    # OCR PP-OCRv6 small
+    "ppocr-v6-small/PP-OCRv6_det_small.onnx": 9929594,
+    "ppocr-v6-small/PP-OCRv6_rec_small.onnx": 21234383,
+    "ppocr-v6-small/ch_ppocr_mobile_v2.0_cls_mobile.onnx": 585532,
+    # depth / surface / traffic light
+    "depth-anything-v2-small/model_quantized.onnx": 27258801,
+    "segformer/model_quantized.onnx": 4418863,
+    "segformer/config.json": 6957,
+    "traffic-light/ped_traffic_light.onnx": 8885654,
+    "traffic-light/lamp_labels_ped.txt": 17,
+    # MobileCLIP2-S2 fp16
+    "mobileclip2-s2/image.onnx": 71548081,
+    "mobileclip2-s2/text.onnx": 126925017,
+    "mobileclip2-s2/tokenizer.json": 1878452,
+    "mobileclip2-s2/preprocessor_config.json": 450,
+    "mobileclip2-s2/open_clip_config.json": 725,
+    "mobileclip2-s2/LICENSE": 5816,
+    # SmolVLM2-500M q4
+    "smolvlm2-500m/decoder_model_merged_q4.onnx": 229119396,
+    "smolvlm2-500m/embed_tokens_q4.onnx": 189235518,
+    "smolvlm2-500m/vision_encoder_q4.onnx": 66734064,
+    "smolvlm2-500m/tokenizer.json": 3548256,
+    "smolvlm2-500m/config.json": 3767,
+    "smolvlm2-500m/generation_config.json": 136,
+    "smolvlm2-500m/preprocessor_config.json": 599,
+    "smolvlm2-500m/processor_config.json": 67,
+    "smolvlm2-500m/chat_template.json": 517,
+    "smolvlm2-500m/special_tokens_map.json": 868,
+    "smolvlm2-500m/tokenizer_config.json": 28713,
+    "smolvlm2-500m/added_tokens.json": 4739,
 }
 
 
@@ -426,9 +400,8 @@ def download_url(
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")
     print(f"  get   {local}")
-    # Stream: the VLM/CLIP files are hundreds of megabytes and must not be
-    # buffered in RAM. A completed file only appears after the rename.
-    with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as handle:
+    request = urllib.request.Request(url, headers={"User-Agent": "vision-assist-fetch"})
+    with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as handle:
         shutil.copyfileobj(response, handle, length=1024 * 1024)
     partial.replace(target)
 
@@ -453,7 +426,7 @@ def verify() -> int:
 
         detector = YoloDetector()
         detector.load()
-        print(f"  yolo  loaded, {len(detector.labels)} labels")
+        print(f"  yolo  yolo26n loaded, {len(detector.labels)} labels")
     except Exception as exc:
         print(f"  yolo  FAILED: {exc}")
         failures += 1
@@ -521,22 +494,32 @@ def verify() -> int:
         failures += 1
 
     try:
+        from adapters.ocr import create_text_reader
+
+        reader = create_text_reader("auto")
+        print(f"  ocr   {'ppocr-v6-small present' if reader.available() else reader.error}")
+        if not reader.available():
+            failures += 1
+    except Exception as exc:
+        print(f"  ocr   FAILED: {exc}")
+        failures += 1
+
+    try:
         from adapters.models.clip import ClipSearch
 
         clip = ClipSearch()
-        print(f"  clip  {'present' if clip.available() else clip.error}")
+        print(f"  clip  {'MobileCLIP2-S2 present' if clip.available() else clip.error}")
     except Exception as exc:
         print(f"  clip  FAILED: {exc}")
         failures += 1
 
     try:
-        from adapters.models.qwen_vlm import bundle_available
-        from adapters.models.qwen_runner import find_model_dir
+        from adapters.models.smolvlm_runner import bundle_available, find_model_dir
 
         if bundle_available():
-            print(f"  vlm   bundle present at {find_model_dir()}")
+            print(f"  vlm   SmolVLM2 bundle present at {find_model_dir()}")
         else:
-            print("  vlm   bundle not copied (template descriptions only)")
+            print("  vlm   SmolVLM2 bundle missing (template descriptions only)")
     except Exception as exc:
         print(f"  vlm   FAILED: {exc}")
         failures += 1
@@ -550,7 +533,7 @@ def main() -> int:
     parser.add_argument(
         "--vision",
         action="store_true",
-        help="also fetch MobileCLIP2-B + Qwen VLM (~1.3 GB, search / describe)",
+        help="also fetch MobileCLIP2-S2 + SmolVLM2-500M (~660 MB)",
     )
     parser.add_argument(
         "--partials",
@@ -561,37 +544,35 @@ def main() -> int:
     args = parser.parse_args()
 
     MODELS.mkdir(parents=True, exist_ok=True)
-    print("Required (desktop demo):")
+    print("Sibling copies (Paradee + G2P):")
     for source, destination, names in COPIES:
         copy_group(source, destination, names, args.force)
 
-    print("G2P lexicons:")
-    for url, local, _size, _licence in DIRECT_DOWNLOADS:
-        download_url(url, local, args.force)
-
-    print("Remote fallbacks (missing sibling bundles):")
-    for repo, remote, local, _size, _licence in FALLBACK_DOWNLOADS:
+    print("Fallback downloads (missing sibling bundles):")
+    for repo, remote, local, _licence in FALLBACK_DOWNLOADS:
         download(repo, remote, local, args.force, only_if_missing=True)
 
-    print("Downloads (pose + speech input):")
-    for repo, remote, local, _size, _licence in DOWNLOADS:
+    print("Direct downloads (G2P lexicons + PP-OCRv6-small):")
+    for url, local, _licence in DIRECT_DOWNLOADS:
+        download_url(url, local, args.force)
+
+    print("Core downloads (YOLO26n, pose, speech, depth/seg/lights):")
+    for repo, remote, local, _licence in CORE_DOWNLOADS:
         download(repo, remote, local, args.force)
 
     if args.partials:
         print("Optional (streaming partials):")
-        for repo, remote, local, _size, _licence in OPTIONAL_DOWNLOADS:
+        for repo, remote, local, _licence in OPTIONAL_DOWNLOADS:
             download(repo, remote, local, args.force)
     else:
         print("Skipping streaming zipformer (pass --partials for live partials).")
 
     if args.vision:
-        print("Optional (open vocabulary + description):")
-        for source, destination, names in OPTIONAL_COPIES:
-            copy_group(source, destination, names, args.force)
-        for repo, remote, local, _size, _licence in VISION_DOWNLOADS:
+        print("Optional (MobileCLIP2-S2 + SmolVLM2-500M):")
+        for repo, remote, local, _licence in VISION_DOWNLOADS:
             download(repo, remote, local, args.force, only_if_missing=True)
     else:
-        print("Skipping CLIP + VLM bundles (pass --vision to copy them).")
+        print("Skipping MobileCLIP2-S2 + SmolVLM2 (pass --vision to fetch them).")
 
     if args.verify:
         print("Verification:")

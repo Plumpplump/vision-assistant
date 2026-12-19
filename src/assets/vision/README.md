@@ -2,10 +2,10 @@
 
 # Local reference gallery
 
-`reference_gallery.npz` + `manifest.json` are MobileCLIP2 embeddings of the
-reference photos in `sample_photos/HK`, `sample_photos/Lamps` and
-`sample_photos/bus`. Only the embeddings and labels are bundled; the source
-photos are not copied into the app assets.
+`reference_gallery.npz` + `manifest.json` are **MobileCLIP2-S2** embeddings of
+the reference photos in `sample_photos/HK`, `sample_photos/Lamps`, `sample_photos/bus`
+and `sample_photos/Ocean Promenade`. Only the embeddings and labels are bundled;
+the source photos are not copied into the app assets.
 
 - City/skyline references are used to say “This looks like Hong Kong: …” before
   the VLM describes a cityscape.
@@ -16,7 +16,8 @@ photos are not copied into the app assets.
 - The gallery is a nearest-neighbour check, not a trained classifier. It can be
   wrong; it abstains when the score is weak.
 
-Regenerate after replacing the photos:
+Regenerate after replacing the photos or swapping MobileCLIP2 (the manifest
+records the model name):
 
 ```bash
 python tools/build_reference_gallery.py

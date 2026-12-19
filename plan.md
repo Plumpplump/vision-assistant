@@ -3,204 +3,191 @@
 # Plan — VisionAssist
 
 Decisions behind the demo. Product goals and the original shortlist live in
-`plan.txt`; that file is background, this one is the current intent.
+`plan.txt`; `VisionAssistant Project Plan.rtf` records the 2026-12-18 review
+updates (YOLO26n, MobileCLIP2-S2, SmolVLM2-500M, OCR-first reading). This file
+is the current intent.
 
-Product shape: a Flet app that watches a camera, warns about obstacles **without
-talking**, and answers questions about what is in front of the user — on a
-laptop for the demo, on Android later.
+Product shape: a Flet app that watches a camera, warns about obstacles
+**without talking**, and answers questions about what is in front of the user
+— on a laptop for the demo, on Android later. **It is an assistive aid, not a
+primary mobility device**; the cane, guide dog or human guide remains primary.
 
-## Status (2026-11-15)
+## Status (2026-12-18)
 
 | Phase | State |
 | --- | --- |
-| P0 skeleton — domain/adapters/app/ui boundaries, tests | **done** (186 unit tests) |
-| P1 say the scene — OpenCV camera, YOLO, tracker, Paradee TTS | **done** |
+| P0 skeleton — domain/adapters/app/ui boundaries, tests | **done** (879 unit tests) |
+| P1 say the scene — OpenCV camera, YOLO26n, tracker, Paradee TTS | **done** |
 | P2 reflex loop — corridor filter, metric distance bands, soft chimes, haptics | **done** |
-| P3 ask — VAD + Parakeet ASR | **desktop push-to-talk + "Hey Vision" wake word wired, auto-stops on silence**; acoustic KWS not wired |
-| P4 find — open-vocabulary search | **done** (MobileCLIP2-B, threshold 0.22) |
-| P5 describe — Qwen VLM loop | **wired** (128 px, brief prompt, 3–5 s on CPU); template fallback; free-form visual questions route to it |
-| P6 mobile — flet build, on-device TTS/ASR | not started |
-| P7 navigation — routes, places, turn cues, altitude, traffic | **OSM demo**: paraphrase → place index → duplicate-name choice → confirm → OSM graph route → turn/arrival cues; magnetometer heading and footfall advance; barometer floor advice with lift/exit reminders. GPS, live closures and signal model not built |
+| P3 ask — VAD + Parakeet ASR | **desktop push-to-talk + hands-free + "Hey Vision" transcript wake wired**; acoustic KWS not wired |
+| P4 find — open-vocabulary search | **done** (MobileCLIP2-S2 fp16, threshold 0.22, ~60–80 ms/img) |
+| P5 describe/reason — SmolVLM2-500M q4 ONNX + OCR-first reading | **done** (~1–1.5 s/answer, 512-px SigLIP, repetition guard, template fallback) |
+| P6 mobile — flet build, on-device TTS/ASR | **partial**: flet-camera source, WAV/stream mic, APK profiles; Android ASR worker strategy still open |
+| P7 navigation — routes, places, turn cues, altitude, traffic | **OSM demo**: paraphrase → place index → duplicate-name choice → confirm → OSM graph route → turn/arrival cues; heading/footfall/barometer/lift advice; no GPS or live closures |
+
+### Update 2026-12-18 (project plan review)
+
+Completed in this pass:
+
+- **Model swaps:** YOLO11n → **YOLO26n** (NMS-free end-to-end ONNX),
+  MobileCLIP2-B → **MobileCLIP2-S2** (fp16, 198 MB, 256 px; broken RuteNL
+  exports replaced with the verified AX1Y2JP export), Qwen3.5-0.8B →
+  **SmolVLM2-500M-Video-Instruct** q4 ONNX (485 MB, runs on CPU in ~1–1.5 s,
+  old `qwen` settings migrate via registry aliases).
+- **OCR:** bundled **PP-OCRv6-small** det+rec+cls weights (31.7 MB) and made
+  `Intent.READ` OCR-first for labels, expiry dates, cooking instructions, mail,
+  bills, receipts, menus, addresses, bus route plates, temperatures/cycles and
+  screen errors. Sign harness now runs OCR on the candidate crop before the
+  VLM; exact exit/route/station/direction fields skip the VLM entirely.
+- **Wider blind-user question coverage:** new `Intent.READ` and `Intent.REASON`
+  paths plus expanded intents for clothing colour/side/stain, appliance/
+  lock/blind checks, dropped items and pet location, walk signal/traffic/cars
+  coming, one-way street, crosswalk/curb cut, empty seat, blocked sidewalk,
+  stairs, wet floor/puddle, store open, menu board and “what is on X”. Expanded
+  lexicon covers clothing, packaged products and household appliances.
+- **Safety and honesty:** SmolVLM2 prompt policy keeps answers short, omits
+  example answers from sign prompts (prevented copied “Exit B, First Street”),
+  adds `not clearly visible` abstain instruction, detects repeated token loops
+  and returns no answer; reading answers are phrased as observations; cautious
+  caution for stove/lock/blind/door/store questions.
+- **Cleanup:** removed Qwen adapter/tests, retired old weights to
+  `models-optional/_retired/`, rewrote fetch/package scripts for the new
+  bundles and exact byte checks, rebuilt the reference gallery with S2,
+  updated docs/model inventory, added semantic labels/tooltips to UI controls,
+  removed stale egg-info/pycache and updated pyproject (`rapidocr>=3.10`).
 
 ### Remaining work (in priority order)
 
-1. **Acoustic wake word** — "Hey Vision" is matched on the Parakeet transcript.
-   Ducking + tolerant matching make it usable, but a custom openWakeWord model
-   removes "transcribe everything" and the ~1 s wake latency. Plan and acceptance
+1. **Acoustic wake word** — "Hey Vision" is still matched on the Parakeet
+   transcript; a custom openWakeWord model and a 2 s pre-roll ring buffer would
+   remove "transcribe everything" and the ~1 s wake latency. Plan/acceptance
    tests: `docs/wake-word.md`.
-2. **P6 mobile** — audio is cross-platform now (`flet-audio-recorder`, PCM16
-   streaming, RECORD_AUDIO declared); packaging is prepared
-   (`tools/package_models.py`: `apk` = 178 MB, `apk-vision` = 916 MB,
-   `apk-full` = 1.5 GB). Still needed: a `flet-camera` frame source (OpenCV
-   cannot open the Android camera), the APK build on a machine with the Android
-   SDK, echo cancellation for voice barge-in, and the sherpa-onnx libc++
-   shim step (`tools/patch_android_apk.py`) documented in README/AGENTS.
-3. **Safety/UX audit** — voice "stop" during TTS (needs AEC or a ducker), obstacle
-   classes COCO lacks (stairs, glass doors), TalkBack semantics pass, spoken
-   startup state.
-4. **Evaluation + ops** — a small labelled set for detection/intents, latency on
-   a phone, `git init`, CI, `cmake` so Flet integration tests can run, licence
-   attribution screen (AGPL YOLO, CC-BY Parakeet, Apple CLIP licence).
+2. **P6 mobile** — flet-camera source, microphone fallback and packaging
+   profiles exist, but the sherpa-onnx subprocess ASR worker still assumes
+   `sys.executable`; an Android packaging strategy, echo cancellation for voice
+   barge-in, and on-device testing are needed. Patch every APK with
+   `tools/patch_android_apk.py`.
+3. **Safety/UX audit** — voice "stop" during TTS (needs AEC/ducker), obstacle
+   classes COCO lacks (stairs/glass doors), a TalkBack semantics pass on real
+   Android, spoken startup state. The app already states it is not a primary
+   aid in the greeting, Help, README and Alert legend.
+4. **Evaluation + ops** — a small labelled set for detection/intents/OCR
+   readings (exit letters, expiry dates, prices), latency on a phone, `git
+   init`/CI, `cmake` so Flet integration tests can run, licence attribution
+   screen (AGPL YOLO26n, CC-BY Parakeet, Apple CLIP licence).
+5. **Navigation P7** — live closure/lift data, absolute position/GPS and live
+   re-routing, traffic observation with abstention/alert arbitration, optional
+   LLM slot-filling behind a registry (rules remain default).
 
-Camera decision: **OpenCV only**. `flet_camera` was dropped: Flutter's camera
-plugin supports Android/iOS/web but not Linux desktop, and the demo runs on a
-laptop. `VISIONASSIST_SOURCE` selects camera / video file / synthetic `demo`.
+Camera decision: **OpenCV on desktop** for the demo; **flet-camera** on
+Android/iOS because OpenCV cannot open a phone camera. `VISIONASSIST_SOURCE`
+selects camera / video file / synthetic `demo`.
 
-## Navigation (P7, started 2026-12-02)
-
-Product need: ask for directions to a place, confirm which place when a name is
-ambiguous, then receive turn-by-turn cues relative to the current heading, with
-traffic warnings that never claim a crossing is safe.
-
-What exists now:
-
-- `Intent.ROUTE` and `Request.destination`: "take me to Central", "I want to go
-  to…", "how do I get to…", "how can I reach…", plus one-edit ASR tolerance.
-  "take me there" keeps the pronoun for conversation memory.
-- `domain/navigation.py` and `src/assets/navigation/hk_central.json`: a
-  OpenStreetMap-derived Central pedestrian graph, duplicate-name choice
-  ("the one on Wellington Street"), confirmation, lift-aware Dijkstra, turn
-  cues and a magnetometer heading. `docs/navigation.md` is the contract.
-- `domain/altitude.py` + `ft.Barometer`: floor estimate, high-floor advice and
-  lift/exit reminders. Unknown floor stays silent.
-- `domain/motion.py` + `adapters/sensors/motion.py`: TinyHAR-style vertical
-  motion behind an optional ONNX bundle, with a rule-based fallback.
-- `domain/ocr.py` + `adapters/ocr/rapidocr.py`: optional PP-OCR/RapidOCR floor
-  signs (`12/F`, `Level 3`, `G`, `B1`, `地下`). See `docs/motion-and-ocr.md`.
-- `sample_photos/traffic_signs/manifest.csv`, `tools/label_signals.py` and
-  `docs/traffic-signals.md`: reviewed boxes, crop/split helper, eight-class
-  schema, asymmetric thresholds, temporal gate and the "never say safe to
-  cross" policy.
-
-Still to build, in order:
-
-1. Add live map updates/closure data and full indoor floor plans; the bundled
-   OSM snapshot is the current graph.
-2. Absolute position/GPS and live re-routing. Magnetometer heading and
-   accelerometer footfall advance are in place; there is no GPS fix yet.
-3. Traffic observation (approaching vehicles from YOLO + a small pedestrian
-   signal classifier) with abstention and alert arbitration.
-4. Optional LLM slot-filling behind a registry; rules stay the default.
-
-The routing core is a data/graph problem, not a generative-model problem. Do
-not add a VLA or a large text model for it; see `docs/navigation.md` for the
-altitude-model evaluation and `docs/traffic-signals.md` for the signal
-classifier.
-
-## Model selection (decided 2026-11-15)
+## Model selection (updated 2026-12-18)
 
 Rule: ONNX (or GGUF) only. No torch, no transformers, no cloud in the runtime
 path. Every model sits behind a protocol + registry entry so a swap is one
-adapter file, never a UI change.
-
-### Copied from sibling projects (no download)
+adapter file, never a UI change. Speed comes from YOLO/CLIP/OCR first; the VLM
+is reserved for reasoning and fallback.
 
 | Role | Component | Location | Size | Licence | Source |
-| --- | --- | --- | --- | --- | --- |
-| Detection | YOLO11n ONNX + `config.json` | `src/assets/models/yolo11n/` | 11 MB | AGPL-3.0 (Ultralytics upstream) | `schooluniform` |
-| Open-vocabulary search | MobileCLIP2-**B** (image + text towers) | `src/assets/models/mobileclip2-b/` | 577 MB | `apple-amlr` | `schooluniform`; `--vision` |
-| Scene description | Qwen3.5-0.8B VLM q4 ONNX (decoder + embed + vision encoder) | `src/assets/models/qwen3.5-0.8b/` | ≈704 MB | Apache-2.0 | `schooluniform`; default describer when present |
-| Speech out | Paradee-8M v1.3 int8 + `config.json` + LICENSE | `src/assets/models/paradee/` | 8.5 MB | Apache-2.0 | `SAT-Words` |
-| G2P lexicons | misaki `{us,gb}_{gold,silver}.json` | `src/assets/models/g2p/` | 13 MB | Apache-2.0 | `SAT-Words` |
+| --- | --- | --- | ---: | --- | --- |
+| Detection | **YOLO26n** ONNX + COCO map | `src/assets/models/yolo26n/` | 9.9 MB | AGPL-3.0 (Ultralytics) | `onnx-community/yolo26n-ONNX` |
+| Person pose | MoveNet SinglePose Lightning | `movenet/model.onnx` | 9.4 MB | Apache-2.0 | `Xenova/movenet-singlepose-lightning` |
+| Speech out | Paradee-8M v1.3 int8 + config + LICENSE | `paradee/` | 8.5 MB | Apache-2.0 | `sahilmahendrakar/Paradee-8M-v1.3` (copied from `SAT-Words`) |
+| G2P | misaki English lexicons | `g2p/` | 12.6 MB | Apache-2.0 | `hexgrad/misaki` |
+| Speech gate | Silero VAD int8 | `silero-vad/silero_vad.onnx` | 0.6 MB | MIT | `onnx-community/silero-vad` |
+| Speech in (default) | Parakeet TDT 110M int8 | `asr-parakeet-110m/` | 136 MB | **CC-BY-4.0 (NVIDIA)** | sherpa-onnx export |
+| Speech in (optional `--partials`) | Streaming zipformer EN int8 | `asr-zipformer-en/` | 73 MB | Apache-2.0 | `csukuangfj/...2023-06-26` |
+| OCR | **PP-OCRv6-small** det + rec + line cls | `ppocr-v6-small/` | 31.7 MB | Apache-2.0 | RapidAI RapidOCR v3.10.0 |
+| Depth | Depth Anything V2 Small quantised | `depth-anything-v2-small/` | 27.3 MB | Apache-2.0 | `onnx-community/depth-anything-v2-small` |
+| Surface | SegFormer-B0 ADE20K quantised | `segformer/` | 4.4 MB | NVIDIA SegFormer | `Xenova/segformer-b0-finetuned-ade-512-512` |
+| Signal | Autoware pedestrian MobileNetV2 | `traffic-light/` | 8.9 MB | Apache-2.0 | `AutowareFoundation/traffic_light_classifier` |
+| Open-vocab search | **MobileCLIP2-S2** fp16 (optional `--vision`) | `mobileclip2-s2/` | 198 MB | `apple-amlr` | `AX1Y2JP/MobileCLIP2-S2-ONNX` |
+| VLM | **SmolVLM2-500M-Video-Instruct** q4 ONNX (optional `--vision`) | `smolvlm2-500m/` | 485 MB | Apache-2.0 | `HuggingFaceTB/SmolVLM2-500M-Video-Instruct` |
 
 Learned details:
 
-- YOLO11n's `config.json` maps all 80 COCO labels — no re-export needed to see
-  `cup`, `chair`, `bottle`, `dining table`. The allowlist lives in
-  `adapters/detection/yolo_onnx.py`.
-- MobileCLIP2 needs `config.json` (224×224, mean 0/1, 512-d), `tokenizer.json`
-  and the tokenizer files next to the towers. Prompt ensembles are averaged and
-  L2-normalised; threshold 0.22.
-- Paradee is torch-free and Android-ready in `SAT-Words`
-  (`local_tts.py`, `g2p.py`, `vocab.py`, `fetch_tts_assets.py`). The port here
-  is `adapters/speech/{paradee,g2p,vocab}.py`. The fetch script extracts the
-  lexicons from the **misaki wheel data directory**, so misaki's `Python<3.13`
-  pin never applies.
-- Paradee accepts at most 512 phoneme ids → `ParadeeTts.synthesize` splits on
-  sentence boundaries and recurses by words if a sentence is still too long.
-- Only the four English voices are usable with the bundled lexicons; the
-  Hindi/French/Spanish voices additionally need eSpeak NG.
-
-### Downloads
-
-| Role | Component | Repo | Size | Licence | State |
-| --- | --- | --- | --- | --- | --- |
-| Speech gating | Silero VAD int8 | `onnx-community/silero-vad` | 0.64 MB | MIT | downloaded |
-| Speech in (**default**) | Parakeet TDT 110M int8 (offline) | `akm9191/sherpa-onnx-parakeet-tdt-110m-int8` (copy of k2-fsa's `sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8`) | 136 MB | CC-BY-4.0 | downloaded |
-| Speech in, live partials (**optional**) | Streaming zipformer EN int8, chunk-16 left-64 | `csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26` | 73 MB | Apache-2.0 | `--partials` |
-
-Benchmarked on the same audio (`docs/asr-benchmark.md`, 73 LibriSpeech dummy
-clips, 481 s, references provided):
-
-| Model | Size | Load | RTF | First partial | WER | CER |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Parakeet TDT 110M int8** | 136 MB | 1.77 s | **0.055** | n/a (offline) | **4.6 %** | **1.6 %** |
-| zipformer 2023-06-26 int8 | 73 MB | 4.48 s | 0.129 | 0.13 s | 9.2 % | 4.5 % |
-
-Parakeet is both more accurate and faster, so it is the default. The streaming
-zipformer is kept behind `--partials` because its only remaining advantage is
-word-by-word feedback. Single-pass Parakeet still supports barge-in: Silero VAD
-hears the user and stops playback, the transcript arrives 0.36 s after the
-sentence ends. Both are English-only; Parakeet adds punctuation and capitals.
-
-The 2023-06-26 zipformer is a drop-in for the older 2023-02-21 one (same
-encoder/decoder/joiner + `tokens.txt` interface) but 43 % smaller int8 and with
-two left-context variants: `left-64` (chosen here, lower latency) and
-`left-128` (more context, upstream only).
-
-`sherpa-onnx` loads the VAD ONNX itself; it is not a separate dependency. It has
-cp314 manylinux **and** Android wheels, which is why it is the speech runtime.
+- YOLO26n's ONNX export returns pre-NMS `logits [1,300,80]` and normalised
+  `cx,cy,w,h` `pred_boxes [1,300,4]`; sigmoid + letterbox inverse in
+  `adapters/detection/yolo_onnx.py`. It is markedly faster than YOLO11n on CPU
+  and keeps the same 80 COCO labels.
+- The RuteNL MobileCLIP2-B and S2 ONNX exports were numerically broken (image
+  tower output collapsed to a constant vector after activation overflow). The
+  AX1Y2JP S2 export (fp16, opset 23, ORT ≥1.22) is verified: green pedestrian
+  light 0.39 vs red 0.32 on the test photo, street lamp 0.30 vs bus stop 0.21
+  on the lamp photo, bus stop 0.33 vs lamp 0.20 on the bus-stop photo. S2 uses
+  256×256 inputs and pads token ids with 0, not EOS. The reference gallery was
+  rebuilt with S2.
+- SmolVLM2 uses a fixed 512×512 SigLIP encoder producing 64 image tokens
+  (pixel-shuffle 4), separate token-embedding graph (Llama-style vocab 49280),
+  and a merged decoder with KV cache. Greedy decoding takes ~1.0–1.5 s on this
+  CPU. `vlm_detail` caps effective source resolution before the 512 canvas.
+  A repetition guard discards token loops (e.g. "E, E, E …") as unreadable.
+- PP-OCRv6-small runs at ~0.15–0.4 s per frame; the recognition ONNX embeds its
+  character list. `rapidocr` supplies pre/post-processing only and is pointed
+  at the bundled files explicitly. On the sample MTR exit sign it reads
+  `EXIT A / New Jade Gardens` even when the VLM fails; the sign harness prefers
+  OCR fields and only calls the VLM when fields are missing.
+- Paradee is torch-free and Android-ready; the fetch script extracts lexicons
+  from misaki's data directory so misaki's `Python<3.13` pin never applies.
+- Only four English voices are usable with bundled lexicons; Hindi/French/
+  Spanish need eSpeak NG on device.
+- Parakeet is both more accurate and faster than the streaming zipformer on the
+  73-clip corpus (4.6 % vs 9.2 % WER, RTF 0.055 vs 0.129). Zipformer remains
+  opt-in for live partials.
 
 ### Deferred or rejected
 
 | Model | Why not now |
 | --- | --- |
-| Qwen3-ASR-0.6B (987 MB int8 sherpa bundle) | superseded for English: Parakeet 110M is 136 MB, faster, and CC-BY-4.0. Qwen only wins on multilingual; revisit then |
-| Quantised MobileCLIP2-S0 (`felixhrdyn`, 107 MB) | **rejected after testing**: towers misaligned (dog photo scored phone 0.045 vs dog 0.044). B is proven and 577 MB fits the 1.7 GB phone budget |
-| Qwen3.5-0.8B VLM (704 MB) | **in use** for "describe it"; still fetched by `--vision` so the small default bundle stays 178 MB |
-| Kokoro-82M / Piper | redundant: Paradee is 8.5 MB and already integrated |
-| `qualcomm/YOLOv11-Detection` | AGPL + QNN export path; the plain YOLO11n works on CPU |
-| OWLv2-base int8 (167 MB) | true open-vocab boxes; only if CLIP gallery + COCO labels fail P4 |
-| Depth-Anything-V2-S int8 (27 MB) | only if the ground-plane heuristic fails P2 |
-| LFM3-Omni-2B Q4 + mmproj (1.4 GB) | P5 head-to-head vs Qwen only; llama.cpp has no 3.14 wheels and `cmake` is absent |
-| MobileCLIP2-S2 ONNX (≈100 MB) | P6 if APK size / phone CLIP latency hurts |
-| YuNet face detector | no face feature in this app |
+| YOLO11n | replaced by YOLO26n; retired. |
+| MobileCLIP2-B | replaced by S2 (198 MB vs 578 MB, faster); retired. |
+| Qwen3.5-0.8B VLM | replaced by SmolVLM2-500M (485 MB vs 737 MB, ~1–1.5 s vs 3–5 s); retired, old settings alias to SmolVLM2. |
+| Qwen3-ASR-0.6B | superseded for English by Parakeet 110M; revisit for multilingual. |
+| Quantised MobileCLIP2-S0/S2 RuteNL exports | S0 untouched/untested; RuteNL S2 export collapsed numerically; use verified AX1Y2JP S2. |
+| Kokoro-82M / Piper | redundant: Paradee is 8.5 MB and integrated. |
+| `qualcomm/YOLOv11-Detection` | AGPL + QNN export path; plain YOLO26n ONNX runs on CPU. |
+| OWLv2-base int8 | true open-vocab boxes; only if CLIP gallery + COCO labels fail P4. |
+| LFM3-Omni-2B Q4 + mmproj | too large and no llama.cpp wheels for 3.14 / no cmake. |
+| DFC2023 nDSM | satellite building height, not personal altitude; rejected. |
+| Traffic-signal Full dataset/model | only 7 usable crops; policy/schema ready in `docs/traffic-signals.md`. |
 
 Size budget, smallest useful demo first:
 
 | Bundle | Contents | Size |
 | --- | --- | --- |
-| **Default** | YOLO11n 11 + MoveNet 9 + Paradee 8.5 + g2p 13 + VAD 0.6 + Parakeet 136 | **≈178 MB** |
-| `apk-vision` | + Qwen3.5-0.8B (704 MB) | 907 MB |
-| `apk-full` | + MobileCLIP2-B (577 MB) | 1.5 GB |
-| `full` | + streaming zipformer if fetched (`--partials`, 73 MB) | 1.6 GB |
+| **Default / apk** | YOLO26n 9.9 + MoveNet 9.4 + Paradee 8.5 + g2p 12.6 + VAD 0.6 + Parakeet 136 + PP-OCRv6-small 31.7 + depth 27.3 + SegFormer 4.4 + traffic light 8.9 | **≈250 MB** |
+| `apk-vision` | + SmolVLM2-500M (485 MB) | ≈739 MB |
+| `apk-full` | + MobileCLIP2-S2 (198 MB) | ≈939 MB |
+| `full` | + streaming zipformer if fetched (`--partials`, 73 MB) | ≈1.0 GB |
 
-The default is what ships in a small APK and what the demo needs. No model is
-committed to git.
+No model is committed to git. Old bundles are parked in
+`models-optional/_retired/` (gitignored) and ignored by `package_models.py`.
 
 ### Asset layout and rules
 
 ```
 src/assets/models/           # gitignored except README.md
-  yolo11n/ paradee/ g2p/ silero-vad/ asr-zipformer-en/
-  mobileclip2-b/ qwen3.5-0.8b/     # optional, --vision
+  yolo26n/ movenet/ paradee/ g2p/ silero-vad/ asr-parakeet-110m/
+  ppocr-v6-small/ depth-anything-v2-small/ segformer/ traffic-light/
+  mobileclip2-s2/ smolvlm2-500m/   # optional, --vision
   README.md                  # provenance, size, licence per model
-tools/fetch_models.py        # copies from siblings, downloads the rest
+tools/fetch_models.py        # copies Paradee/g2p siblings, downloads canonical sources
 ```
 
-- Weights live under the app root (user decision), so `flet build` bundles
-  them: `flet build` is ~1.5 GB once CLIP/Qwen are present. The web build
-  excludes `assets/models` because Pyodide has no onnxruntime.
+- Weights live under the app root so `flet build` bundles the selected
+  profile; `tools/package_models.py` parks optional/retired bundles.
 - Paths resolve through `adapters/paths.py` (`FLET_ASSETS_DIR`,
-  `VISIONASSIST_MODELS_DIR`, `VISIONASSIST_YOLO_MODEL`).
-- Each entry in `fetch_models.py` prints whether it copied, skipped or
-  downloaded, and `--verify` exercises YOLO and one TTS sentence.
+  `VISIONASSIST_MODELS_DIR`, `VISIONASSIST_YOLO_MODEL`,
+  `VISIONASSIST_SMOLVLM_DIR` legacy overrides).
+- Each fetch entry has exact byte counts; stale files are refreshed.
 
 ### Language
 
-English-only for v1, end to end (both ASR models are English, and Paradee only
-has English lexicons bundled). Hindi/French/Spanish would require eSpeak NG on
-device plus a multilingual ASR (Qwen3-ASR or Parakeet 0.6B v3, 671 MB int8).
+English-only for v1 end to end (both ASR models are English; Paradee only has
+English lexicons bundled). Hindi/French/Spanish would need eSpeak NG on device
+plus a multilingual ASR.
 
 ## Runtime shape
 
@@ -208,12 +195,14 @@ Three loops with separate latency budgets.
 
 | Loop | Cadence | Models | Output | Budget |
 | --- | --- | --- | --- | --- |
-| Reflex | ~6 Hz, always on | YOLO + tracker + band policy | chime/haptic only | <200 ms |
-| Cognition | on request (Talk) | live VAD endpoint → Parakeet final (→ rules → template/→ Qwen) → Paradee | one or two sentences | ~0.8 s endpoint + 0.1-0.4 s decode |
-| Search | ~1.4 Hz while asked | labels first, MobileCLIP2-B for open vocab | one announcement | <15 s to find |
+| Reflex | ~6 Hz, always on | YOLO26n + tracker + band policy | chime/haptic only | <200 ms |
+| Cognition (reading) | on request | live VAD endpoint → Parakeet final → rules → PP-OCRv6-small → SmolVLM2 only if needed → Paradee | one or two sentences | ~0.8 s endpoint + 0.1–0.4 s OCR |
+| Cognition (VLM) | on request | SmolVLM2-500M crop/frame | one sentence | ~1–1.5 s on CPU |
+| Search | panning | labels first, MobileCLIP2-S2 for open vocab | one announcement | <15 s to find |
 
-Measured on this laptop (640×360 webcam): YOLO ≈0.18–0.24 s/frame, model load
-0.4 s, Paradee ≈62× realtime.
+Measured on this laptop (640×360 webcam): YOLO26n detect ~20–40 ms/frame
+(decode; model load once), MobileCLIP2-S2 image tower ~60–80 ms, SmolVLM2
+~1.0–1.5 s/answer, PP-OCRv6-small ~0.15–0.4 s/frame, Paradee ≈62× realtime.
 
 ### Alerts are not speech
 
@@ -229,71 +218,48 @@ is conspicuous in public. So:
 | found / not found | rising / falling two-note cue |
 | imminent | haptic pulse, not a louder siren |
 
-Styles, selectable in Settings: `soft` (default, two-note chime), `ticks`,
-`voice` (silent until close, then one word "Careful."), `haptic`, `off`.
-Continuous tones and buzzers are explicitly rejected: they read as alarm and
-mask the environment. `tools/audition_alerts.py` renders every cue to WAV for
-listening tests.
-
-### Startup latency
-
-TTS → greeting → ASR, with the camera loop frozen meanwhile; the VLM loads on
-first use. Measured (headless, demo source): TTS 1.1 s, greeting 1.7 s, ASR done
-at 3.6 s. Loading all three models up front used to postpone the greeting by
-~30 s under CPU contention.
+Styles: `soft` (default), `ticks`, `voice`, `haptic`, `off`. Continuous tones
+and buzzers are rejected. `tools/audition_alerts.py` renders every cue to WAV.
 
 ### Activation and wake word
 
-Implemented: **"Hey Vision"** via VAD-segmented transcripts (works today, no new
-model), wake-only earcon instead of speech, 8 s command window, 6 s no-wake
-follow-up after each answer, shake-to-talk and the Talk button as non-voice
-paths, and a startup greeting by name. The alert chime ducks to 12 % while the
-user speaks (otherwise the wake rate at volume 0.45 was 0/3; now 5/5 at 0.45
-and 0.8), and wake matching tolerates mangled greetings.
-
-Target: openWakeWord (Apache-2.0, ONNX) as the always-on trigger with a 2 s
-pre-roll ring buffer, so only the command goes to Parakeet. "Hey Vision" needs
-a custom trained model; acceptance criteria and training outline are in
-`docs/wake-word.md`. Do not enable an always-on acoustic trigger in production
-until it passes those tests.
+Implemented: **"Hey Vision"** via VAD-segmented transcripts, wake-only earcon,
+8 s command window, 6 s follow-up, shake-to-talk and Talk button as non-voice
+paths, startup greeting once detector/TTS/ASR are loaded ("Hi, Vision Assistance is ready."). Always-on wake listening and path alerts default **off**; "alarm on/off", "turn on/off alarm", "wake up on/off", "turn on/off wake up" toggle them and "is alarm/wake up on/off?" returns yes/no. Alert chime ducks to 12 % while the user
+speaks. **Hands-free is default** for recognized commands; the nearby-voice
+gate rejects far voices; unknown speech is ignored and control commands stay
+behind wake/follow-up. Target: openWakeWord (Apache-2.0, ONNX) with a 2 s
+pre-roll buffer; acceptance criteria in `docs/wake-word.md`. Do not claim an
+acoustic trigger until it passes those tests.
 
 ### Distance policy
 
-Monocular distance, not apparent size: the box bottom is treated as the floor
-contact point and `Z = h / tan(pitch + atan((y_bottom - cy) / f))`, with `f`
-derived from the horizontal FOV. A contact point at or above the horizon has no
-finite floor distance and is never alerted — that is what keeps a building
-across the street silent while a chair at 1 m beeps.
+Monocular ground-plane pinhole geometry:
+`Z = h / tan(pitch + atan((y_bottom - cy) / f))`, with `f` from horizontal FOV.
+A contact point at/above the horizon returns no finite distance and never
+alerts. Calibration in Settings: `camera_height_m` (default 1.1),
+`camera_pitch_deg` (20°), `camera_hfov_deg` (65°), `distance_scale` and
+`surface_height_m` (0.75 for the laptop desk; applied only to surface objects,
+never hazards). Alert range: sound only at **≤1.0 m**, escalate at **≤0.6 m**,
+0.1 m hysteresis; object must sit in the middle corridor (`corridor = 0.35`).
+Clipping (≥75 % frame height, or ≥50 % height with bottom in lowest ~1.5 %)
+forces `Band.CLOSE` / "very close" because the contact point is off-frame.
+`domain/distance.py` owns hysteresis; `domain/hazards.py` the policy;
+`app/assistant.py` chooses one sound per event.
 
-Calibratable in Settings: camera height (default 1.0 m), downward tilt (20°),
-HFOV (65°) and a `distance_scale` correction. Alert range: sound only at
-**≤ 1.0 m**, escalate at **≤ 0.6 m**, with 0.1 m hysteresis; beyond 1.0 m the
-assistant stays silent. The object must also sit in the middle third of the
-view (`corridor = 0.35`, 0.05 exit margin): a cup at the frame edge is
-described on request but never beeps.
-Speech quotes metres in half-metre steps below 3 m, whole metres above.
+### Reading, reasoning and safety guards
 
-Clipping: a box filling ≥75 % of the frame, or a large box whose bottom is in
-the lowest ~1.5 % of the image, has its contact point outside the frame; the
-estimate saturates at the frame-edge distance (~1 m with the default camera),
-so the policy forces `CLOSE` and says "very close" instead of quoting a number.
-`distance_scale` cannot fix that range.
-
-Surface plane: defaults follow the laptop demo (`camera_height_m = 1.1`,
-`surface_height_m = 0.75`). `surface_height_m` (0 = floor) is applied to
-`SURFACE_LABELS` only, so table objects are measured against the desk while
-people/chairs keep floor geometry. Calibration (`distance_scale`) is a separate
-one-number correction applied after that. The ground-plane
-model needs the box bottom to be on the floor; a laptop webcam watching a desk
-over-reports by a roughly constant factor, so Settings offers a "place an object
-at a known distance → Calibrate" correction instead of asking users to guess
-height and tilt. Wearable use should leave the scale at 1.0.
-
-Why not area ratio alone (the original suggestion): a door at 4 m and a mug at
-0.5 m can occupy the same share of the frame, so size cannot answer "is it
-close?"; it stays only as a fallback for objects above the horizon and as a
-noise gate (`min_size_ratio`, default 3 % of frame height).
-
-Hysteresis lives in `domain/distance.py`; the corridor/size/distance policy
-lives in `domain/hazards.py`; the choice of one sound per event belongs to
-`app/assistant.py` (`_handle_events`).
+- `Intent.READ` runs PP-OCRv6-small first and parses dates (`BEST BEFORE
+  12/2027`), prices (`HK$24.50`), temperatures and bus routes; answers are
+  short observations ("It says…", "The display reads…"). VLM only if no text.
+- `Intent.REASON` asks SmolVLM2 short state/attribute questions with a cautious
+  prompt (say you cannot tell rather than guess) for stove/lock/blind/door/
+  store/wet-floor/one-way/empty-seat/crosswalk/dropped-item questions.
+- `Intent.SIGN`/`PLACE` stay in the harness and must abstain rather than guess:
+  OCR fields are typed; weak shape candidates need CLIP support or concrete
+  OCR/VLM fields; error/negative readings become unreadable.
+- `Intent.LIGHT` reads the pedestrian classifier and always adds a "check
+  traffic yourself" caveat; never says safe to cross.
+- `Intent.GROUND` uses Depth Anything relative profile and never claims the
+  path is clear.
+- `Intent.ROUTE` navigates the bundled OSM snapshot; there is no GPS/live data.

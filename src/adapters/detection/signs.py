@@ -121,8 +121,8 @@ def crop_sign(image: np.ndarray, box: Box, pad: float = 0.10) -> np.ndarray:
     if x2 - x1 < 8 or y2 - y1 < 8:
         return image
     crop = image[y1:y2, x1:x2].copy()
-    # Qwen's smart resize needs at least 32x32; a tiny candidate crop would
-    # otherwise fail before the model sees it.
+    # VLM image processors need enough pixels; a tiny candidate crop would
+    # otherwise be upscaled poorly or fail before the model sees it.
     if crop.shape[0] < 32 or crop.shape[1] < 32:
         crop = cv2.resize(
             crop, (max(32, crop.shape[1]), max(32, crop.shape[0])),

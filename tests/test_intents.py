@@ -484,7 +484,7 @@ def test_hands_free_accepts_motion_and_activity(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["how many people are here", "banana", "the weather is nice", "step aside"],
+    ["why is the sky blue", "banana", "the weather is nice", "step aside"],
 )
 def test_tolerant_parsing_does_not_invent_intents(text):
     assert parse(text).intent is Intent.UNKNOWN

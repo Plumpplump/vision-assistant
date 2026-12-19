@@ -1,10 +1,17 @@
 # Author: David Li, SISHK
 
-"""YOLO11n ONNX detector over all 80 COCO classes.
+"""YOLO26n ONNX detector over all 80 COCO classes.
 
-Adapted from the sibling ``schooluniform`` project, which only kept the person
-class. Here we decode every class and let the caller filter, so the same graph
-serves both "is anything in my way" and "is there a cup".
+YOLO26 is the end-to-end NMS-free detector used by the app. The Hugging Face
+export (``onnx-community/yolo26n-ONNX``) takes one RGB 640x640 tensor in the
+0..1 range and returns two tensors:
+
+* ``logits``     — ``[batch, 300, 80]`` class logits (apply sigmoid);
+* ``pred_boxes`` — ``[batch, 300, 4]`` normalised ``cx, cy, w, h`` relative to
+  the 640x640 letterboxed input.
+
+The letterbox inverse maps the boxes back to original frame pixels so hazard
+distances and "where is X" answers keep the same geometry as before.
 """
 
 from __future__ import annotations
@@ -20,6 +27,8 @@ import onnxruntime as ort
 from adapters.paths import model_path
 from domain.types import Box, Detection
 
+MODEL_NAME = "yolo26n"
+MODEL_FILE = "yolo26n.onnx"
 INPUT_SIZE = 640
 DEFAULT_CONFIDENCE = 0.45
 DEFAULT_IOU = 0.45
@@ -35,6 +44,7 @@ DEFAULT_ALLOWED: frozenset[str] = frozenset(
         "car",
         "motorcycle",
         "bus",
+        "train",
         "truck",
         "chair",
         "couch",
@@ -67,6 +77,7 @@ DEFAULT_ALLOWED: frozenset[str] = frozenset(
         "wine glass",
         "umbrella",
         "dog",
+        "cat",
         "traffic light",
         "toothbrush",
         "sports ball",
@@ -78,7 +89,7 @@ DEFAULT_ALLOWED: frozenset[str] = frozenset(
 def find_model_path() -> Path | None:
     override = os.getenv("VISIONASSIST_YOLO_MODEL")
     candidates = [Path(override)] if override else []
-    candidates.append(model_path("yolo11n", "yolo11n.onnx"))
+    candidates.append(model_path(MODEL_NAME, MODEL_FILE))
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -140,8 +151,92 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float = DEFAULT_IO
     return keep
 
 
+def _sigmoid(values: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(values, -60.0, 60.0)))
+
+
+def decode_yolo26(
+    logits: np.ndarray,
+    boxes: np.ndarray,
+    *,
+    input_size: int = INPUT_SIZE,
+    scale: float = 1.0,
+    pad_x: int = 0,
+    pad_y: int = 0,
+    frame_width: int,
+    frame_height: int,
+    labels: dict[int, str],
+    allowed: frozenset[str] | None,
+    confidence: float,
+    iou: float,
+) -> list[Detection]:
+    """Decode one YOLO26 output pair ([300, 80], [300, 4]) into detections."""
+    logits = np.asarray(logits, dtype=np.float32)
+    boxes = np.asarray(boxes, dtype=np.float32)
+    if logits.ndim != 2 or boxes.ndim != 2 or logits.shape[0] != boxes.shape[0]:
+        return []
+    scores = _sigmoid(logits)
+    best_class = scores.argmax(axis=1)
+    best_score = scores[np.arange(scores.shape[0]), best_class]
+    # Ignore malformed rows (NaN/inf or boxes far outside the normalised
+    # 0..1 cx,cy,w,h range); a blank frame can otherwise produce huge boxes
+    # that overflow area/NMS maths.
+    sane = np.isfinite(logits).all(axis=1) & np.isfinite(boxes).all(axis=1)
+    sane &= (boxes[:, 2] > 1e-4) & (boxes[:, 3] > 1e-4)
+    sane &= (boxes[:, 2] <= 1.5) & (boxes[:, 3] <= 1.5)
+    sane &= (boxes[:, 0] >= -0.5) & (boxes[:, 0] <= 1.5)
+    sane &= (boxes[:, 1] >= -0.5) & (boxes[:, 1] <= 1.5)
+    mask = (best_score >= confidence) & sane
+    if not mask.any():
+        return []
+
+    raw = boxes[mask]
+    class_ids = best_class[mask]
+    kept_scores = best_score[mask]
+
+    # pred_boxes are normalised cx, cy, w, h on the letterboxed input.
+    cx = raw[:, 0] * input_size
+    cy = raw[:, 1] * input_size
+    bw = raw[:, 2] * input_size
+    bh = raw[:, 3] * input_size
+    xyxy = np.empty((raw.shape[0], 4), dtype=np.float32)
+    xyxy[:, 0] = (cx - bw / 2.0 - pad_x) / scale
+    xyxy[:, 1] = (cy - bh / 2.0 - pad_y) / scale
+    xyxy[:, 2] = (cx + bw / 2.0 - pad_x) / scale
+    xyxy[:, 3] = (cy + bh / 2.0 - pad_y) / scale
+
+    detections: list[Detection] = []
+    for class_id in np.unique(class_ids):
+        indices = np.where(class_ids == class_id)[0]
+        label = labels.get(int(class_id), f"class {int(class_id)}")
+        if allowed is not None and label not in allowed:
+            continue
+        class_boxes = xyxy[indices]
+        class_scores = kept_scores[indices]
+        for keep in nms(class_boxes, class_scores, iou):
+            position = indices[keep]
+            box = Box(
+                x1=float(xyxy[position, 0]),
+                y1=float(xyxy[position, 1]),
+                x2=float(xyxy[position, 2]),
+                y2=float(xyxy[position, 3]),
+                score=float(kept_scores[position]),
+            ).clipped(frame_width, frame_height)
+            if box.width > 1 and box.height > 1:
+                detections.append(
+                    Detection(
+                        box=box,
+                        label=label,
+                        score=float(kept_scores[position]),
+                    )
+                )
+
+    detections.sort(key=lambda detection: detection.score, reverse=True)
+    return detections[:MAX_DETECTIONS]
+
+
 class YoloDetector:
-    name = "yolo11n"
+    name = MODEL_NAME
 
     def __init__(
         self,
@@ -160,14 +255,14 @@ class YoloDetector:
             load_labels(self.model_path) if self.model_path else {}
         )
         self._session: ort.InferenceSession | None = None
-        self._input_name = "images"
+        self._input_name = "pixel_values"
 
     @property
     def error(self) -> str | None:
         if self.model_path is None:
             return (
-                "YOLO11n model not found. Expected "
-                "src/assets/models/yolo11n/yolo11n.onnx or VISIONASSIST_YOLO_MODEL."
+                "YOLO26n model not found. Expected "
+                "src/assets/models/yolo26n/yolo26n.onnx or VISIONASSIST_YOLO_MODEL."
             )
         return None
 
@@ -195,50 +290,21 @@ class YoloDetector:
         canvas, scale, pad_x, pad_y = letterbox(image, self.input_size)
         blob = canvas[:, :, ::-1].transpose(2, 0, 1)[np.newaxis, ...]
         blob = np.ascontiguousarray(blob, dtype=np.float32) / 255.0
-        prediction = np.asarray(
-            self._session.run(None, {self._input_name: blob})[0]
-        )[0]
-        if prediction.shape[0] < prediction.shape[1]:
-            prediction = prediction.T  # tolerate (8400, 84) exports
-
-        class_scores = prediction[:, 4:]
-        best_class = class_scores.argmax(axis=1)
-        best_score = class_scores[np.arange(class_scores.shape[0]), best_class]
-        mask = best_score >= self.confidence
-        if not mask.any():
-            return []
-
-        raw = prediction[mask, :4]
-        scores = best_score[mask]
-        classes = best_class[mask]
-
-        xyxy = np.empty_like(raw)
-        xyxy[:, 0] = raw[:, 0] - raw[:, 2] / 2.0
-        xyxy[:, 1] = raw[:, 1] - raw[:, 3] / 2.0
-        xyxy[:, 2] = raw[:, 0] + raw[:, 2] / 2.0
-        xyxy[:, 3] = raw[:, 1] + raw[:, 3] / 2.0
-        xyxy[:, [0, 2]] = (xyxy[:, [0, 2]] - pad_x) / scale
-        xyxy[:, [1, 3]] = (xyxy[:, [1, 3]] - pad_y) / scale
-
-        detections: list[Detection] = []
-        for class_id in np.unique(classes):
-            indices = np.where(classes == class_id)[0]
-            label = self.labels.get(int(class_id), f"class {int(class_id)}")
-            if self.allowed is not None and label not in self.allowed:
-                continue
-            for keep in nms(xyxy[indices], scores[indices], self.iou):
-                position = indices[keep]
-                box = Box(
-                    x1=float(xyxy[position, 0]),
-                    y1=float(xyxy[position, 1]),
-                    x2=float(xyxy[position, 2]),
-                    y2=float(xyxy[position, 3]),
-                    score=float(scores[position]),
-                ).clipped(width, height)
-                if box.width > 1 and box.height > 1:
-                    detections.append(
-                        Detection(box=box, label=label, score=float(scores[position]))
-                    )
-
-        detections.sort(key=lambda detection: detection.score, reverse=True)
-        return detections[:MAX_DETECTIONS]
+        outputs = self._session.run(None, {self._input_name: blob})
+        if len(outputs) < 2:
+            raise RuntimeError("YOLO26 export must return logits and pred_boxes")
+        logits, boxes = outputs[0][0], outputs[1][0]
+        return decode_yolo26(
+            logits,
+            boxes,
+            input_size=self.input_size,
+            scale=scale,
+            pad_x=pad_x,
+            pad_y=pad_y,
+            frame_width=width,
+            frame_height=height,
+            labels=self.labels,
+            allowed=self.allowed,
+            confidence=self.confidence,
+            iou=self.iou,
+        )

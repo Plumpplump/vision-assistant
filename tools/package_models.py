@@ -7,13 +7,15 @@ Flet copies everything under ``src/assets`` into the app, so a small APK means
 keeping the optional weights *outside* that tree. This tool moves them to
 ``models-optional/`` (gitignored) and back, and prints the resulting size.
 
-    python tools/package_models.py --profile apk      # ~178 MB, no VLM/CLIP
-    python tools/package_models.py --profile apk-full # ~1.5 GB, everything usable
-    python tools/package_models.py --profile full     # + zipformer (~1.6 GB)
+    python tools/package_models.py --profile apk      # ~240 MB core
+    python tools/package_models.py --profile apk-vision # + SmolVLM2 (~700 MB)
+    python tools/package_models.py --profile apk-full # + MobileCLIP2-S2 (~900 MB)
+    python tools/package_models.py --profile full     # everything
     python tools/package_models.py --dry-run          # show what would move
 
-Run ``--profile full`` again after building to keep using the VLM locally. The
-app degrades gracefully without it: descriptions fall back to the template.
+Run ``--profile full`` again after building to keep using the VLM/CLIP locally.
+The app degrades gracefully without them: descriptions fall back to the template
+and open-vocabulary search is unavailable.
 """
 
 from __future__ import annotations
@@ -26,38 +28,27 @@ ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "src" / "assets" / "models"
 OPTIONAL = ROOT / "models-optional"
 
+CORE = {
+    "yolo26n",
+    "movenet",
+    "paradee",
+    "g2p",
+    "silero-vad",
+    "asr-parakeet-110m",
+    "ppocr-v6-small",
+    "depth-anything-v2-small",
+    "segformer",
+    "traffic-light",
+}
+
 PROFILES: dict[str, set[str] | None] = {
-    "apk": {
-        "yolo11n",
-        "movenet",
-        "paradee",
-        "g2p",
-        "silero-vad",
-        "asr-parakeet-110m",
-    },
-    "apk-vision": {
-        "yolo11n",
-        "movenet",
-        "paradee",
-        "g2p",
-        "silero-vad",
-        "asr-parakeet-110m",
-        "qwen3.5-0.8b",
-    },
-    "apk-full": {
-        "yolo11n",
-        "movenet",
-        "paradee",
-        "g2p",
-        "silero-vad",
-        "asr-parakeet-110m",
-        "qwen3.5-0.8b",
-        "mobileclip2-b",
-    },
+    "apk": set(CORE),
+    "apk-vision": CORE | {"smolvlm2-500m"},
+    "apk-full": CORE | {"smolvlm2-500m", "mobileclip2-s2"},
     "full": None,
 }
 
-REQUIRED = {"yolo11n", "paradee", "g2p"}
+REQUIRED = {"yolo26n", "paradee", "g2p", "ppocr-v6-small"}
 
 
 def size_mb(path: Path) -> float:
@@ -75,8 +66,14 @@ def main() -> int:
     keep = PROFILES[args.profile]
     OPTIONAL.mkdir(exist_ok=True)
 
-    names = {d.name for d in MODELS.iterdir() if d.is_dir()}
-    names |= {d.name for d in OPTIONAL.iterdir() if d.is_dir()}
+    def bundles(base: Path) -> set[str]:
+        return {
+            d.name
+            for d in base.iterdir()
+            if d.is_dir() and not d.name.startswith(("_", "."))
+        }
+
+    names = bundles(MODELS) | bundles(OPTIONAL)
 
     moves: list[tuple[Path, Path]] = []
     for name in sorted(names):

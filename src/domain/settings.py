@@ -57,7 +57,9 @@ class Settings:
     corridor: float = 0.35
     haptics_enabled: bool = True
     # speech
-    wake_enabled: bool = True
+    # Always-on wake listening is off by default; enable it in Settings or by
+    # saying/toggling "wake up on". Talk, shake and typing always work.
+    wake_enabled: bool = False
     wake_word: str = "hey vision"
     # Hands-free: the always-on VAD loop answers a recognised command without
     # the wake phrase. Background chatter that is not a command is ignored.

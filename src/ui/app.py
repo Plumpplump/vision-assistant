@@ -272,6 +272,7 @@ class VisionAssistApp:
             height=self._sz(44),
             style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_scene,
+            tooltip="Describe what is in front of you",
         )
         self.describe_button = ft.OutlinedButton(
             key="ask_describe",
@@ -280,6 +281,7 @@ class VisionAssistApp:
             height=self._sz(44),
             style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_describe,
+            tooltip="Describe the largest object in front of you",
         )
         self.stop_button = ft.OutlinedButton(
             key="ask_stop",
@@ -288,6 +290,7 @@ class VisionAssistApp:
             height=self._sz(44),
             style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_stop,
+            tooltip="Stop talking and searching",
         )
         self.sign_button = ft.OutlinedButton(
             key="ask_sign",
@@ -305,6 +308,7 @@ class VisionAssistApp:
             height=self._sz(44),
             style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_bus,
+            tooltip="Check whether this is a bus stop",
         )
         self.exit_button = ft.OutlinedButton(
             key="ask_exit",
@@ -313,6 +317,7 @@ class VisionAssistApp:
             height=self._sz(44),
             style=ft.ButtonStyle(text_style=ft.TextStyle(size=self._sz(14))),
             on_click=self._ask_exit,
+            tooltip="Find the nearest exit sign",
         )
 
         self.mute_button = ft.IconButton(
@@ -502,7 +507,18 @@ class VisionAssistApp:
             if self.settings.high_contrast
             else ft.Colors.BLUE_GREY_900,
             elevation=1,
-            actions=[self.mute_button, self.settings_button],
+            actions=[
+                ft.Semantics(
+                    content=self.mute_button,
+                    button=True,
+                    label="Mute or unmute path alerts",
+                ),
+                ft.Semantics(
+                    content=self.settings_button,
+                    button=True,
+                    label="Settings",
+                ),
+            ],
         )
         page.add(
             ft.SafeArea(
@@ -726,6 +742,11 @@ class VisionAssistApp:
         source = self.assistant.source
         self.camera_text.value = f"{source.name} · {fps:.1f} fps"
         self.answer_text.value = str(snapshot["answer"] or "Ask me what is in front of you.")
+        self.mute_button.icon = (
+            ft.Icons.VOLUME_UP
+            if snapshot.get("alerts_enabled")
+            else ft.Icons.VOLUME_OFF
+        )
         heard = str(snapshot.get("heard") or "")
         repair = str(snapshot.get("repair") or "")
         if heard and repair:
@@ -1278,14 +1299,18 @@ class VisionAssistApp:
             label="Description model",
             value=settings.describer,
             options=[
-                ft.DropdownOption(key="auto", text="auto (Qwen if installed)"),
+                ft.DropdownOption(key="auto", text="auto (SmolVLM2 if installed)"),
                 *[
                     ft.DropdownOption(key=name, text=name)
                     for name in available_backends()
                 ],
             ],
         )
-        wake = sw("set_wake", "Always listen for speech", settings.wake_enabled)
+        wake = sw(
+            "set_wake",
+            "Wake up (always listen for speech)",
+            settings.wake_enabled,
+        )
         wake_word = ft.TextField(
             key="set_wake_word",
             label="Wake phrase (optional)",
@@ -1418,7 +1443,7 @@ class VisionAssistApp:
         )
         asr_repair = sw(
             "set_asr_repair",
-            "Correct misheard transit words",
+            "Correct misheard words and commands",
             settings.asr_repair,
         )
         listen_seconds = ft.Slider(
@@ -1725,7 +1750,7 @@ class VisionAssistApp:
                         vad_threshold,
                         label("Open-vocabulary match threshold"),
                         clip_threshold,
-                        label("Description detail (higher = sharper, slower)"),
+                        label("Description detail (higher = sharper)"),
                         vlm_detail,
                         label("Speech recognition backend"),
                         asr_backend,

@@ -22,12 +22,12 @@ New `Intent.CITY` phrases include:
 `Assistant._describe_city()` does three things:
 
 1. compares the live frame with the bundled HK reference embeddings
-   (MobileCLIP2, `src/assets/vision/`); if the best city/landmark score is
+   (MobileCLIP2-S2, `src/assets/vision/`); if the best city/landmark score is
    ≥ 0.72 it starts with “This looks like Hong Kong: …”;
 2. asks the VLM for one short city-scene sentence (skyline, buildings, street,
    signs) and tells it not to guess a specific place;
-3. if the optional OCR reader is installed, appends up to 140 characters of
-   visible text.
+3. runs the bundled PP-OCRv6-small reader and appends up to 140 characters
+   of visible text.
 
 It is a description, not a geolocation claim. A specific street or station is
 only stated when a readable sign or a landmark reference supports it.
@@ -39,10 +39,14 @@ not see buildings or windows; the city question is the path for those.
 
 ## Sign text
 
-The sign harness still uses the VLM/CLIP path. If its answer says it cannot
-read the sign, `Assistant` falls back to the optional PP-OCR/RapidOCR reader and
-returns “I can read: …”. The OCR reader is not a runtime dependency; without it
-the fallback is skipped.
+The sign harness reads the candidate crop with the bundled PP-OCRv6-small
+reader first (`adapters/ocr/rapidocr.py`). If OCR supplies the fields the
+question needs (exit letter + destination, route, station, direction), it
+answers immediately without loading the VLM. If fields are still missing it
+calls SmolVLM2-500M for a short reading and merges any fields it supplies. If
+the model answer says it cannot read the sign, `Assistant` still falls back to
+OCR text on the whole frame and returns “I can read: …”. All three tiers
+degrade gracefully when a model bundle is missing.
 
 ## Ocean promenade vs road
 
@@ -85,7 +89,7 @@ answers:
 If the gallery is unsure, it does **not** block the sign/place harness; the
 harness still gets its chance. This is deliberate: a weak nearest-neighbour
 match should not overrule a readable bus-stop sign. The reference photos are not
-shipped; only their MobileCLIP2 embeddings in `src/assets/vision/` are.
+shipped; only their MobileCLIP2-S2 embeddings in `src/assets/vision/` are.
 
 ## What "retraining" means here
 
@@ -93,10 +97,10 @@ The Ocean Promenade and lamp/bus photos are unlabelled scene photos, not a
 detection dataset. They cannot retrain the shipped YOLO/CLIP/TinyHAR ONNX
 weights:
 - YOLO needs bounding boxes and a torch/Ultralytics exporter;
-- MobileCLIP2 needs paired image-text training data and a training pipeline;
+- MobileCLIP2-S2 needs paired image-text training data and a training pipeline;
 - TinyHAR needs labelled IMU windows.
 
-What was rebuilt is the **local context classifier**: the MobileCLIP2 reference
+What was rebuilt is the **local context classifier**: the MobileCLIP2-S2 reference
 gallery now contains promenade, road, lamp and bus examples, and `Intent.SURFACE`
 uses them. This is a nearest-neighbour retraining of the context layer, not a
 gradient update of the base model. For a trained promenade/road classifier,

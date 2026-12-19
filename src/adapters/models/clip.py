@@ -1,19 +1,22 @@
 # Author: David Li, SISHK
 
-"""Open-vocabulary search with MobileCLIP2-B ONNX.
+"""Open-vocabulary search with MobileCLIP2-S2 ONNX.
 
 Two static towers (image + text), no generation: embed the query text once,
-then score frames with a cosine similarity. This is what lets "find my keys" work
-for objects YOLO's 80 COCO classes do not contain.
+then score frames with a cosine similarity. This is what lets "find my keys"
+work for objects YOLO's 80 COCO classes do not contain.
 
-Bundle: MobileCLIP2-B from the sibling ``schooluniform`` project (577 MB:
-345 MB image tower + 254 MB text tower + tokenizer). Measured on a real photo:
-cup image scores 0.305 for "a photo of a cup", 0.240 for "a spoon", 0.139 for
-"a phone" — enough separation for a 0.22 threshold.
+Bundle: MobileCLIP2-S2 (``AX1Y2JP/MobileCLIP2-S2-ONNX`` fp16 export, ~198 MB:
+image tower + text tower + tokenizer). S2 is about one third the size of the
+retired MobileCLIP2-B bundle and faster on CPU, while staying aligned with the
+COCO detector and the sign prompts. Images are resized shortest-edge 256 and center-cropped
+to 256x256, matching the model's preprocessor config.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 from pathlib import Path
 
@@ -25,11 +28,11 @@ from tokenizers import Tokenizer
 from adapters.paths import model_path
 from domain.lexicon import clip_prompts
 
-MODEL_NAME = "mobileclip2-b"
+MODEL_NAME = "mobileclip2-s2"
 CONTEXT_LENGTH = 77
-PAD_ID = 49407
+PAD_ID = 0
 DEFAULT_THRESHOLD = 0.22
-DEFAULT_IMAGE_SIZE = 224
+DEFAULT_IMAGE_SIZE = 256
 
 PROMPTS = (
     "a photo of a {target}",
@@ -41,6 +44,7 @@ PROMPTS = (
 
 class ClipError(Exception):
     pass
+
 
 def _preprocess(image: np.ndarray | bytes, size: int = DEFAULT_IMAGE_SIZE) -> np.ndarray:
     if isinstance(image, bytes):
@@ -81,6 +85,8 @@ class ClipSearch:
         self._tokenizer: Tokenizer | None = None
         self._lock = threading.Lock()
         self._text_cache: dict[str, np.ndarray] = {}
+        self.image_size = self._configured_image_size()
+        self._pad_id = self._configured_pad_id()
 
     @property
     def error(self) -> str | None:
@@ -88,13 +94,43 @@ class ClipSearch:
         missing = [name for name in required if not (self.directory / name).is_file()]
         if missing:
             return (
-                f"MobileCLIP2 bundle incomplete under {self.directory}: "
+                f"MobileCLIP2-S2 bundle incomplete under {self.directory}: "
                 + ", ".join(missing)
             )
         return None
 
     def available(self) -> bool:
         return self.error is None
+
+    def _configured_image_size(self) -> int:
+        config = self.directory / "preprocessor_config.json"
+        if config.is_file():
+            try:
+                raw = json.loads(config.read_text(encoding="utf-8"))
+                crop = raw.get("crop_size") or {}
+                size = crop.get("height") or crop.get("width")
+                if isinstance(size, int) and size > 0:
+                    return size
+                shortest = (raw.get("size") or {}).get("shortest_edge")
+                if isinstance(shortest, int) and shortest > 0:
+                    return shortest
+            except (OSError, json.JSONDecodeError):
+                pass
+        return DEFAULT_IMAGE_SIZE
+
+    def _configured_pad_id(self) -> int:
+        for name in ("model_config.json", "open_clip_config.json"):
+            config = self.directory / name
+            if not config.is_file():
+                continue
+            try:
+                raw = json.loads(config.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            pad = raw.get("pad_id")
+            if isinstance(pad, int):
+                return pad
+        return PAD_ID
 
     def load(self) -> None:
         with self._lock:
@@ -105,8 +141,9 @@ class ClipSearch:
             options = ort.SessionOptions()
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             options.intra_op_num_threads = self._threads or max(
-                1, min(4, __import__("os").cpu_count() or 1)
+                1, min(4, os.cpu_count() or 1)
             )
+            options.enable_cpu_mem_arena = False
             self._image = ort.InferenceSession(
                 str(self.directory / "image.onnx"),
                 sess_options=options,
@@ -118,12 +155,49 @@ class ClipSearch:
                 providers=["CPUExecutionProvider"],
             )
             self._tokenizer = Tokenizer.from_file(str(self.directory / "tokenizer.json"))
+            # Trust the static input shape if the export differs from config.
+            shape = self._image.get_inputs()[0].shape
+            if len(shape) >= 4 and isinstance(shape[2], int) and shape[2] > 0:
+                self.image_size = int(shape[2])
 
     def _text_ids(self, prompt: str) -> np.ndarray:
         assert self._tokenizer is not None
-        ids = self._tokenizer.encode(prompt).ids[:CONTEXT_LENGTH]
-        ids = ids + [PAD_ID] * (CONTEXT_LENGTH - len(ids))
+        encoded = self._tokenizer.encode(prompt).ids
+        if len(encoded) >= CONTEXT_LENGTH:
+            ids = encoded[:CONTEXT_LENGTH]
+        else:
+            ids = encoded + [self._pad_id] * (CONTEXT_LENGTH - len(encoded))
         return np.array([ids], dtype=np.int64)
+
+    def _run(self, which: str, feed: dict[str, np.ndarray]) -> np.ndarray:
+        """Run one tower, recovering from an occasional all-zero ORT output."""
+        session = self._image if which == "image" else self._text
+        assert session is not None
+        filename = "image.onnx" if which == "image" else "text.onnx"
+        output = np.asarray(session.run(None, feed)[0])
+        if output.size and np.isfinite(output).all() and float(np.max(np.abs(output))) > 1e-8:
+            return output
+        # ONNX Runtime occasionally returns a zero vector when several CPU
+        # sessions coexist (seen in the full test suite). Rebuild a fresh
+        # session and retry once before giving up.
+        options = ort.SessionOptions()
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        options.intra_op_num_threads = self._threads or 1
+        options.enable_cpu_mem_arena = False
+        session = ort.InferenceSession(
+            str(self.directory / filename),
+            sess_options=options,
+            providers=["CPUExecutionProvider"],
+        )
+        if which == "image":
+            self._image = session
+        else:
+            self._text = session
+        output = np.asarray(session.run(None, feed)[0])
+        if output.size and np.isfinite(output).all() and float(np.max(np.abs(output))) > 1e-8:
+            return output
+        # Last resort: return the array; the caller's norm guard handles it.
+        return output
 
     def embed_text(self, target: str) -> np.ndarray:
         """Average of a few prompt templates, L2-normalised."""
@@ -146,7 +220,8 @@ class ClipSearch:
             return cached
         self.load()
         assert self._text is not None
-        output = self._text.run(None, {"input_ids": self._text_ids(prompt)})[0][0]
+        with self._lock:
+            output = self._run("text", {"input_ids": self._text_ids(prompt)})[0]
         features = self._normalise(output)
         self._text_cache[key] = features
         return features
@@ -175,10 +250,10 @@ class ClipSearch:
     def encode_image(self, image: np.ndarray | bytes) -> np.ndarray:
         self.load()
         assert self._image is not None
-        tensor = _preprocess(image)
+        tensor = _preprocess(image, self.image_size)
         with self._lock:
             features = np.asarray(
-                self._image.run(None, {"pixel_values": tensor})[0]
+                self._run("image", {"pixel_values": tensor})
             )[0]
         norm = np.linalg.norm(features)
         return features / norm if norm else features

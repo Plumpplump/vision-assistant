@@ -3,7 +3,7 @@
 [project]
 name = "vision-assist"
 version = "0.1.0"
-description = "Vision assistant demo for blind users: camera, hazards, speech"
+description = "Offline vision assistant for blind users: hazards, reading, signs, speech"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [
@@ -24,6 +24,8 @@ dependencies = [
     "tokenizers>=0.23",
     "sherpa-onnx>=2.0.1",
     "platformdirs>=4.0",
+    # PP-OCRv6-small pre/post-processing; the ONNX det+rec+cls weights are bundled.
+    "rapidocr>=3.10.0",
 ]
 
 [dependency-groups]
@@ -34,6 +36,8 @@ dev = [
     # Integration testing with `flet test` / pytest. The `test` extra brings in
     # pytest, pytest-asyncio and the screenshot-comparison dependencies.
     "flet[test]>=1.1.4",
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
     # Only for tools/bench_asr.py (parquet corpus); not a runtime dependency.
     "pyarrow>=17",
     # Desktop-only microphone for tools/test_wake.py (never in the APK).

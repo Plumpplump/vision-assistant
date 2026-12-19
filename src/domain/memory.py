@@ -32,7 +32,7 @@ _ARTICLES = ("a ", "an ", "the ", "my ", "your ", "this ", "that ")
 class Referent:
     """Something the user and assistant can both point at."""
 
-    kind: str               # "object" | "sign" | "place"
+    kind: str               # "object" | "person" | "sign" | "place" | "count" | "text"
     label: str              # spoken label, e.g. "cup" or "MTR exit sign"
     box: Box | None = None
     position: str = "ahead"
@@ -86,8 +86,17 @@ class ConversationMemory:
         self._scene = current
         self._prominent = max(items, key=lambda item: item.ratio).label
 
-    def remember(self, referent: Referent, now: float | None = None) -> Referent:
-        """Make ``referent`` the thing "it" means for the next few seconds."""
+    def remember(
+        self,
+        referent: Referent,
+        now: float | None = None,
+        primary: bool = True,
+    ) -> Referent:
+        """Make ``referent`` the thing "it" means for the next few seconds.
+
+        ``primary=False`` stores contextual memory (for example a count result)
+        without replacing what "it"/"describe it" currently points at.
+        """
         now = time.monotonic() if now is None else now
         if not referent.at:
             referent = Referent(
@@ -100,9 +109,10 @@ class ConversationMemory:
                 detail=referent.detail,
                 at=now,
             )
-        self._last = referent
+        if primary:
+            self._last = referent
         self._by_kind[referent.kind] = referent
-        if referent.kind == "object":
+        if referent.kind in {"object", "person"}:
             self._scene[referent.label] = referent
         return referent
 
@@ -140,6 +150,23 @@ class ConversationMemory:
             if self._last is not None and self._last.fresh(now, self.max_age):
                 return self._last
             return self._scene.get(self._prominent)
+
+        # Person pronouns follow the last person the conversation was about
+        # ("who is behind me?" -> "describe him" -> "what is he doing?").
+        if word in {"he", "him", "she", "her", "they", "them", "himself", "herself", "themselves"}:
+            person = self._by_kind.get("person")
+            if person is not None and person.fresh(now, self.max_age):
+                return person
+            if (
+                self._last is not None
+                and self._last.kind == "person"
+                and self._last.fresh(now, self.max_age)
+            ):
+                return self._last
+            scene_person = self._scene.get("person")
+            if scene_person is not None and scene_person.fresh(now, self.max_age):
+                return scene_person
+            return None
 
         if word.startswith(("exit", "the exit", "this exit", "that exit")):
             exit_referent = self._by_kind.get("sign")

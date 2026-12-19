@@ -3,7 +3,7 @@
 """Voice activity detection with the Silero ONNX model on onnxruntime.
 
 sherpa-onnx bundles its own ONNX Runtime. Loading that library next to the
-Python ``onnxruntime`` package used by YOLO/TTS/CLIP/Qwen corrupts the models
+Python ``onnxruntime`` package used by YOLO/TTS/CLIP/VLM corrupts the models
 and can crash the process. The ASR worker owns sherpa; this module keeps VAD on
 the normal onnxruntime stack so the main process never imports sherpa.
 

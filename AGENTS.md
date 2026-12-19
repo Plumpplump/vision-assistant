@@ -14,8 +14,10 @@ is the model/module inventory (keep it current when models change).
 - **Do not run `uv run` / `uv sync` here.** uv would create a project-local
   `.venv` and ignore the shared env.
 - Installed there: `flet` 1.1.4 + `flet-cli`/`flet-desktop`/`flet-web`/
-  `flet-audio`, `onnxruntime`, `opencv-python-headless`, `numpy`, `pytest`,
-  `pytest-asyncio`, `platformdirs`. No torch, no transformers.
+  `flet-audio`, `flet-camera`, `flet-audio-recorder`, `onnxruntime>=1.28`,
+  `sherpa-onnx`, `rapidocr>=3.10`, `opencv-python-headless`, `numpy`,
+  `tokenizers`, `pytest`, `pytest-asyncio`, `platformdirs`. No runtime torch
+  or transformers (torch is dev-only for `tools/train_vertical_motion.py`).
 - `cmake` is **not** installed, so `flet test` / the Flutter integration-test
   harness cannot run. All tests here are pure-python unit tests.
 
@@ -23,9 +25,10 @@ is the model/module inventory (keep it current when models change).
 - Desktop app (hot reload): `flet run`
 - Web app: `flet run --web` (Pyodide has no onnxruntime — UI only, no models)
 - Tests: `python -m pytest`; single file `python -m pytest tests/test_hazards.py`
-- Models: `python tools/fetch_models.py` (≈178 MB); `--partials` adds the
-  streaming zipformer; `--vision` adds MobileCLIP2-B (577 MB) + Qwen (~704 MB);
-  `--verify` exercises YOLO, TTS and one Parakeet sentence
+- Models: `python tools/fetch_models.py` (≈250 MB core: YOLO26n, pose, speech,
+  PP-OCRv6-small, depth, SegFormer, traffic light); `--partials` adds the
+  streaming zipformer (73 MB); `--vision` adds MobileCLIP2-S2 (198 MB) +
+  SmolVLM2-500M (485 MB); `--verify` exercises YOLO26n, OCR, TTS and Parakeet.
 - Packaging: `python tools/package_models.py --profile apk|apk-vision|apk-full|full`
   moves optional bundles to `models-optional/` (gitignored) so `flet build` only
   ships what you choose. Never move weights by hand; restore with `full`.
@@ -41,11 +44,14 @@ is the model/module inventory (keep it current when models change).
 src/domain/      pure python: types, distance bands, HazardMonitor, scene text,
                  intent rules, Settings, lexicon (home/office/street/transit
                  words + CLIP prompts), conversation memory, sign/place
-                 reasoning, ASR transit-word repair, harness schema.
-                 No flet, numpy, cv2 or onnx imports.
-src/adapters/    I/O: capture/ (OpenCV), detection/ (YOLO ONNX + tracker +
-                 OpenCV sign-shape candidates), speech/ (Paradee TTS, earcons,
-                 g2p, vocab), models/ (VLM registry, MobileCLIP2), paths.py
+                 reasoning, OCR parsing (floors, dates, prices, routes),
+                 ASR transit-word repair, harness schema. No flet, numpy, cv2
+                 or onnx imports.
+src/adapters/    I/O: capture/ (OpenCV/flet-camera), detection/ (YOLO26n ONNX
+                 + tracker + OpenCV sign shapes), speech/ (Parakeet, VAD,
+                 Paradee TTS, earcons, g2p, vocab), models/ (SmolVLM2 registry,
+                 MobileCLIP2-S2, gallery), ocr/ (PP-OCRv6-small), depth/,
+                 segmentation/, traffic_light/, pose/, sensors/, paths.py
 src/app/         Assistant: perception loop, alert policy, intents, settings.
                  Flet-free; audio arrives through the `Speaker` port.
                  harness.py is the bounded sign/place model loop.
@@ -58,22 +64,38 @@ Rules that matter:
   model. Unknown/broken backends degrade to `UnavailableDescriber`, never crash.
 - Sign/place questions (`Intent.SIGN`, `Intent.PLACE`) run through
   `app/harness.ModelHarness`: `domain.harness.schema_for` resolves pronouns,
-  OpenCV sign shapes propose crops, MobileCLIP2 confirms the class, and Qwen
-  reads the crop (`DescribeRequest.detail=224`). Every step is a
-  `HarnessStep`; a missing bundle skips that step. Do not add model calls to
-  `Assistant` that bypass the harness for these intents.
+  OpenCV sign shapes propose crops, MobileCLIP2-S2 confirms the class,
+  PP-OCRv6-small reads the crop first (exit letter, route, station, direction),
+  and SmolVLM2-500M fills only missing fields (`DescribeRequest.detail=224`).
+  Every step is a `HarnessStep`; a missing bundle skips that step. Do not add
+  model calls to `Assistant` that bypass the harness for these intents.
 - Object vocabulary is one source of truth in `domain/lexicon.py`. Add new
   home/office/street/transit words there; `domain/scene.py` derives aliases and
   spoken labels, and MobileCLIP prompts are singularised there.
 - `domain/memory.ConversationMemory` resolves "it"/"there"/"the sign" to what
   the assistant last answered about (90 s, 12 turns), falling back to the
-  largest current object. Remember a `Referent` after every locate/describe/
-  sign/place answer; do not resolve pronouns to the largest box directly.
+  largest current object. Person pronouns (`he/him/she/her/they/them`) resolve
+  to the remembered `kind="person"` referent (box + answer detail), so a chain
+  like "who is behind me?" -> "describe him" -> "what is he doing?" keeps the
+  same person crop. `remember(..., primary=False)` stores contextual results
+  (e.g. `kind="count"`) without replacing the current "it" referent. Count
+  results are injected into later VLM describe/reason prompts via
+  `_with_memory_context` ("Previously counted: There are 2 cups. Detector
+  context: ...") so different models stay consistent. Remember a `Referent`
+  after every locate/describe/activity/reason/sign/place answer; do not
+  resolve pronouns to the largest box directly.
 - `domain/asr_repair.repair_transcript` corrects transit mishearings
-  (`acid`/`essay`/`asset` -> `exit`, `bust stop` -> `bus stop`) before intent
-  parsing. It is domain-gated by `PLACE_CUES` and protects object words, so a
-  general question is not rewritten. `Settings.asr_repair` can switch it off;
-  keep the correction deterministic and offline.
+  (`acid`/`essay`/`asset` -> `exit`, `bust stop` -> `bus stop`) and then runs
+  `domain/hotwords.py` (`repair_hotwords`) before intent parsing. Hotword
+  repair leaves already-valid intents alone, applies a small phrase table and
+  one-edit (Damerau-Levenshtein) repair of domain words gated by intent parse
+  success (e.g. `lable` -> `label`, `behine` -> `behind`), and for transcripts
+  <= 18 words extracts a recognised command clause from noisy multi-clause ASR
+  ("What is hearing is nine of them. What's behind me? What's behind me?" ->
+  "What's behind me"). Transcripts longer than 18 words are never shortened,
+  so background conversation is still ignored. `Settings.asr_repair`
+  ("Correct misheard words and commands") switches both off; keep the
+  correction deterministic and offline.
 - Never run ONNX inference or TTS on the Flet event loop: use
   `asyncio.to_thread` (the perception loop and `FletSpeaker` do).
 - A capture thread never touches Flet controls; the UI pulls `source.latest()`.
@@ -93,8 +115,11 @@ Rules that matter:
   export gave near-zero scores) on person crops at ~3 Hz. `Assistant._analyze`
   puts `motions`/`activities` into `FrameScene`; `Intent.MOTION` and
   `Intent.ACTIVITY` answer "is that car moving?" and "what is that person
-  doing?". Keep the camera ego-motion factor when the user is walking, and
-  never let a pose rule claim a fall without confidence.
+  doing?". If pose is unavailable or abstains (`unknown`), `_describe_activity`
+  falls back to SmolVLM2 on the centre/largest person crop with a simple
+  sentence prompt (only when the describer is real). Keep the camera ego-motion
+  factor when the user is walking, and never let a pose rule claim a fall
+  without confidence.
 - **Vehicle approach alert.** `Assistant._handle_motion_alerts()` is the only
   automatic motion cue. It requires `alerts_enabled` **and**
   `vehicle_alerts_enabled`, a vehicle label, `moving` + `approaching`, distance
@@ -103,16 +128,21 @@ Rules that matter:
   `Earcons.vehicle()` (or a haptic/one word), never a buzzer and never a VLM
   verdict. Everything else about motion is answer-on-request only.
 - Weights live in **`src/assets/models/`** (user decision), gitignored except
-  `README.md`. `tools/fetch_models.py` copies from the sibling projects
-  (`~/Coding/pyprojects/schooluniform`, `~/Coding/pyprojects/SAT-Words`) and
-  downloads VAD/ASR. **Runtime is fully offline**: every model is loaded from
-  this directory; do not add cloud/API inference or runtime downloads.
+  `README.md`. `tools/fetch_models.py` copies Paradee/g2p from the sibling
+  `SAT-Words` project when present and downloads everything else from canonical
+  Hugging Face / ModelScope URLs. **Runtime is fully offline**: every model is
+  loaded from this directory; do not add cloud/API inference or runtime
+  downloads. Old YOLO11n/MobileCLIP2-B/Qwen bundles are retired (parked under
+  `models-optional/_retired/`, ignored by packaging).
 - Flet bundles `src/assets` into packaged builds. Use
-  `tools/package_models.py --profile apk` before building (178 MB); `full`
-  restores Qwen/zipformer for local use. The web build excludes `assets/models`.
+  `tools/package_models.py --profile apk` before building (~250 MB core);
+  `apk-vision` adds SmolVLM2-500M (~739 MB), `apk-full` adds MobileCLIP2-S2
+  (~939 MB); `full` restores everything for local use. The web build excludes
+  `assets/models`.
 - `src/assets/models/README.md` records provenance, size and licence per model.
-  YOLO11n is AGPL-3.0 (Ultralytics); MobileCLIP2 is `apple-amlr` (research);
-  Parakeet 110M is CC-BY-4.0 and **must be credited** in shipped builds.
+  YOLO26n is AGPL-3.0 (Ultralytics); MobileCLIP2-S2 is `apple-amlr` (research);
+  SmolVLM2-500M and PP-OCRv6-small are Apache-2.0; Parakeet 110M is CC-BY-4.0
+  and **must be credited** in shipped builds.
 - Speech input uses **`flet-audio-recorder`** (`FletAudioRecorderMicrophone`,
   16 kHz mono PCM16 streaming) and works on desktop, Android and web. The
   service needs a `Page`, so the UI constructs it and injects it into
@@ -121,7 +151,7 @@ Rules that matter:
   it and polls `endpoint.started` to duck alerts. `sounddevice` remains only as
   a dev fallback for `tools/test_wake.py`.
 - **ASR isolation:** sherpa-onnx bundles its own ONNX Runtime and corrupts the
-  Python `onnxruntime` models (YOLO/TTS/CLIP/Qwen) when loaded in the same
+  Python `onnxruntime` models (YOLO/TTS/CLIP/SmolVLM2) when loaded in the same
   process. `ParakeetAsr`/`ZipformerAsr` therefore run in
   `adapters/speech/sherpa_worker.py` via `sys.executable`; the main process must
   never import `sherpa_onnx`. VAD (`adapters/speech/vad.py`) uses Silero through
@@ -187,7 +217,7 @@ Rules that matter:
   this (the DFC2023 nDSM model is documented and rejected in
   `docs/navigation.md`).
 - City/skyline questions are `Intent.CITY` and `Assistant._describe_city()`.
-  They compare the frame with the local MobileCLIP2 reference gallery
+  They compare the frame with the local MobileCLIP2-S2 reference gallery
   (`src/assets/vision/`, built from `sample_photos/HK`), then ask the VLM for
   one short city-scene sentence, then append optional OCR text. A city match
   says "This looks like Hong Kong: …"; it must not claim a specific street
@@ -225,13 +255,17 @@ Rules that matter:
   trained/exported by `tools/train_vertical_motion.py`; torch is a
   training-only dependency, never a runtime import. Do not let a motion model
   replace the barometer: it corrects/classifies, it does not measure height.
-- Floor-sign OCR is `domain/ocr.py` + `adapters/ocr/rapidocr.py`.
-  `Settings.ocr_backend="auto"` uses RapidOCR's PP-OCR ONNX bundle when the
-  optional `rapidocr-onnxruntime` wheel is installed. `Assistant.read_floor_sign()`
-  crops no further than the current frame, requires confidence >= 0.4, and
-  calls `NavigationSession.set_floor_override()`; a sign is a correction, not
+- OCR is `domain/ocr.py` + `adapters/ocr/rapidocr.py` with bundled
+  **PP-OCRv6-small** det+rec+cls ONNX weights under `src/assets/models/ppocr-v6-small/`.
+  The `rapidocr` Python package supplies pre/post-processing only; the adapter
+  passes exact local model paths so nothing downloads at runtime. `Intent.READ`
+  questions (labels, dates, prices, mail, menus, route plates, screens) are
+  answered OCR-first and fall back to SmolVLM2 only when no text is found.
+  `Assistant.read_floor_sign()` requires confidence >= 0.4 and calls
+  `NavigationSession.set_floor_override()`; a sign is a correction, not
   permission to move. The parser handles `12/F`, `Level 3`, `G`, `B1`, `地下`,
-  `地庫2`. Missing OCR degrades to an unavailable reader, never a crash.
+  `地庫2` plus dates/prices/temperatures/routes. Missing OCR degrades to an
+  unavailable reader, never a crash.
 - `parse()` strips safe conversational lead-ins ("can you tell me", "do you
   know", "am i …") and, if exact templates miss, runs `_keyword_request` on a
   clear question cue (where/what/which/describe) plus a domain word before
@@ -240,13 +274,14 @@ Rules that matter:
   *before* `_parse_tolerant`: tolerant matching mistakes "where the" for
   "where's" and can steal a valid room/sign question.
 - Object answers are verified: `Assistant._detection_verified` asks
-  MobileCLIP2 about a low-confidence or non-exact-label crop before claiming a
+  MobileCLIP2-S2 about a low-confidence or non-exact-label crop before claiming a
   match. Open-vocabulary descriptions (keys, glasses) use the best CLIP
   left/centre/right strip and the VLM on that crop. Do not remove this when
   changing matching; it is the main guard against confident mislabels.
 - Camera geometry is user-tunable: `camera_hfov_deg` has a Settings slider and
   is shown in the status line (`fov 65°`); `vlm_detail` (96–320 px, multiple of
-  32) tunes description sharpness. Sign reading remains fixed at 224 px.
+  32) caps the effective source resolution before SmolVLM2's fixed 512 px
+  SigLIP encoder. Sign crops request detail 224 (still 64 image tokens).
 - Pronouns (`it`, `this`, `that`, `there`) are kept in `Request.reference` and
   resolved by `Assistant._target_for` against `ConversationMemory`; do not fold
   them into `target` at parse time. `what is this picture` means the whole view
@@ -272,8 +307,8 @@ Rules that matter:
   `not clearly visible` / `can't see` / `can't read` (with no concrete field)
   becomes `SignReading(visible=False)`; `ModelHarness._clip_supports` rejects
   weak classes (bus stop, entrance, direction, street, shop, toilet) when
-  MobileCLIP2 is below `clip_threshold` and the VLM supplied no route/station/
-  direction/platform. This is what stops a yellow bin being announced as a bus
+  MobileCLIP2-S2 is below `clip_threshold` and OCR/VLM supplied no route/
+  station/direction/platform. This is what stops a yellow bin being announced as a bus
   stop in a room.
 - Logging: `Assistant.ask` prints `[scene]` with the exact detections (label,
   score, pixel box) and scene items, and `[answer]` with the final reply. The
@@ -308,22 +343,29 @@ Rules that matter:
 - `suppress_noise` is off in the recorder configuration: the plugin warns it can
   lower the voice, and our high-pass handles the rumble. `auto_gain` and
   `cancel_echo` stay on.
-- Wake word: `Settings.wake_word` defaults to **"hey vision"**; aliases and the
-  tolerant matcher live in `domain/intents.py` (`WAKE_ALIASES`,
+- Wake word: `Settings.wake_word` defaults to **"hey vision"** but the
+  always-on wake loop is off until `Settings.wake_enabled` is turned on;
+  aliases and the tolerant matcher live in `domain/intents.py` (`WAKE_ALIASES`,
   `strip_wake_word`). It matches anywhere in the utterance, accepts a name-first
   form ("vision, what is in front of me"), and tolerates one edit per word
   ("visions", "vison") plus mangled greetings ("day vision", "a vision").
   Clipped/inserted names ("hey shin", "hey sion", "hey revision") are accepted
   next to a greeting or at the start, but incidental uses ("I hurt my shin",
   "television is on") are not.
-- **Hands-free is the default** (`Settings.hands_free = True`): the always-on
-  loop answers any recognised scene command (`hands_free_intent`: SCENE, CHECK,
-  LOCATE, DESCRIBE, FIND) without the wake phrase. Unknown speech is ignored.
-  Control commands (STOP/MUTE/HELP) stay behind the wake phrase or the
-  follow-up window so background TV cannot mute the alerts. `Settings.hands_free
-  = False` restores the wake-only behaviour; the Settings switch is labelled
-  "Answer without the wake phrase". The "Always listen for speech" switch is the
-  existing `wake_enabled` gate for the whole loop. A bare hands-free command
+- **Always-on listening is off by default** (`Settings.wake_enabled = False`)
+  and path alerts are off by default (`Settings.alerts_enabled = False`). The
+  Settings switch is labelled "Wake up (always listen for speech)".
+  `Settings.hands_free = True` controls whether the loop answers commands
+  without the wake phrase once listening is on. Voice/typed toggles:
+  `Intent.ALARM` ("alarm on/off", "turn on/off alarm", "enable/disable
+  alerts") and `Intent.WAKE` ("wake up on/off", "turn on/off wake up", "wake
+  word/phrase on/off", "always listen on/off"); status questions
+  `Intent.ALARM_STATUS` / `Intent.WAKE_STATUS` ("is alarm on/off?", "is wake
+  up on/off?") answer yes/no and never change state. These toggles are in
+  `HANDS_FREE_INTENTS`. When `wake_enabled = False`, Talk/shake/typing still
+  work; saying "wake up on" requires Talk or typing unless listening is already
+  on. Unknown speech is ignored. Control commands (STOP/MUTE/HELP) stay behind
+  the wake phrase or the follow-up window so background TV cannot mute alerts. A bare hands-free command
   longer than `HANDS_FREE_MAX_WORDS` (18) is ignored: a long conversation that
   happens to contain “what is this place” must not answer the TV. Wake capture
   is capped at `WAKE_MAX_SECONDS` (8 s) and ends after
@@ -391,10 +433,10 @@ Rules that matter:
   to start a request. `ShakeDetector` raises during *construction* on desktop
   (`FletUnsupportedPlatformException`), so `VisionAssistApp.mount()` creates it
   only when `page.web` or `page.platform.is_mobile()`; keep that guard or a
-  macOS/Windows launch dies before the UI appears. The startup greeting says
-  "Hi David. Vision assist is ready." (`greet_name`), adds the safety line (an
-  aid, not a replacement for a cane/guide dog) and, in hands-free mode, "Just
-  ask me a question". Speech is reserved for answers.
+  macOS/Windows launch dies before the UI appears. The startup greeting waits
+  until the detector, TTS and ASR are loaded, then says one short sentence:
+  "Hi, Vision Assistance is ready." (greet_name is kept in Settings for
+  compatibility but is not spoken). Speech is reserved for answers.
 - Partial vision: `Settings.ui_scale` (1.0–1.8) and `Settings.high_contrast`
   are applied by `VisionAssistApp` at build time; changing them rebuilds the
   layout (`_rebuild_ui`). The current listening state is the large `mode_text`
@@ -409,10 +451,11 @@ Rules that matter:
   this; keep it that way. Trimming keeps the contiguous span from first to last
   speech window — do not concatenate segments, it removes pauses and clips
   words at the boundaries.
-- Size first: the default bundle is ≈178 MB (YOLO 11, MoveNet 9, Paradee 8.5, g2p 13,
-  VAD 0.6, Parakeet 136). Bigger models are opt-in: `--partials` adds the
-  streaming zipformer (73 MB), `--vision` adds MobileCLIP2-B (577 MB) + Qwen
-  (704 MB). Do not make CLIP/Qwen defaults.
+- Size first: the default bundle is ≈250 MB (YOLO26n 9.9, MoveNet 9.4,
+  Paradee 8.5, g2p 12.6, VAD 0.6, Parakeet 136, PP-OCRv6-small 31.7, depth 27.3,
+  SegFormer 4.4, traffic light 8.9). Bigger models are opt-in: `--partials`
+  adds the streaming zipformer (73 MB), `--vision` adds MobileCLIP2-S2 (198 MB)
+  + SmolVLM2-500M (485 MB). Do not make CLIP/SmolVLM2 defaults.
 - Speech input defaults to **Parakeet TDT 110M** (offline, 136 MB,
   `model_type=nemo_transducer`): measured 4.6 % WER / RTF 0.055 vs the streaming
   zipformer's 9.2 % / 0.129 on the same 73-clip corpus (`docs/asr-benchmark.md`).
@@ -422,37 +465,64 @@ Rules that matter:
   the Talk button are the ways to interrupt. The zipformer is optional
   (`--partials`) only for live word-by-word text. Re-run the benchmark before
   changing this ordering.
-- Startup order matters: `_warm_models` warms **TTS first, speaks the greeting,
-  then loads ASR**. The VLM is loaded lazily on first use. `_warming` freezes
-  the perception loop and the wake loop while this runs; do not put the VLM
-  back into startup warm-up (it delayed the greeting to ~30 s on a busy CPU).
-- `Settings.describer` defaults to **"auto"**: Qwen3.5-0.8B when its bundle is
-  present, the template describer otherwise. The Qwen adapter is
-  `adapters/models/qwen_vlm.py` over `qwen_runner.py` (copied from the sibling
-  project, extended from yes/no to greedy generation). Prompt policy lives in
-  the adapter: one short question, system instruction caps the answer at 15
-  words, `clean_description` trims to one sentence/20 words. App descriptions
-  default to `Settings.vlm_detail = 192` px (96–320, multiple of 32; the
-  Settings “Description detail” slider). Sign crops use 224 px. The model
-  default is still 128 px when no `detail` is passed. The `_lasttoken`
-  decoder variant is used when present (LM head only on the final position).
+- Startup order matters: `start()` loads the detector, then `_warm_models`
+  warms **TTS, then ASR, then says the greeting** ("Hi, Vision Assistance is
+  ready."). `_warming` freezes the perception/wake loops until ASR finishes so
+  the greeting only plays once the startup models are ready. OCR/CLIP/SmolVLM2
+  still load lazily on first use; do not put the VLM into startup warm-up (it
+  delayed the greeting to ~30 s on a busy CPU).
+- `Settings.describer` defaults to **"auto"**: SmolVLM2-500M when its bundle is
+  present, the template describer otherwise. The adapter is
+  `adapters/models/smolvlm2.py` over `smolvlm_runner.py`: q4 ONNX vision
+  encoder + token embeddings + merged decoder, greedy decode with KV cache,
+  repetition guard (repetitive garbage becomes an empty answer so the harness
+  abstains). Prompt policy lives in the adapter: one short question, system
+  note caps answers at 15 words, `clean_description` trims to one sentence/20
+  words. `Settings.vlm_detail` (192 default, 96–320) caps the effective source
+  resolution before the fixed 512×512 SigLIP encoder; sign crops request 224.
   Do not run the VLM and the detector at once: `_describe_active` freezes the
-  perception loop for the 3–5 s inference. The VLM is loaded lazily on the
-  first description/question, never during startup.
+  perception loop for the ~1–1.5 s inference. The VLM is loaded lazily on the
+  first description/question, never during startup. Old settings naming Qwen
+  resolve through migration aliases in `registry.py`.
 - Free-form visual questions: intents win; when nothing matches and the
   utterance starts with an open question word (`looks_like_question`),
   `_answer_question` sends the text plus the crop of the mentioned/largest
   object to the describer. It never runs with the `fake` describer, so tests and
   model-less installs keep the "didn't catch that" reply. Keep the question
-  short and the answer one sentence; the 0.8B model rambles otherwise.
-- Open-vocabulary search uses **MobileCLIP2-B** (`adapters/models/clip.py`,
-  577 MB). It is loaded lazily, embeds the query once (cached), then scores
-  frames; a hit gets localised by scoring left/centre/right strips. Threshold
-  default **0.22** (`Settings.clip_threshold`); measured cup photo: cup 0.305,
-  spoon 0.240, phone 0.139. Encoding costs ~0.6 s, so `_describe_active` pauses
-  perception during each pass and the search ticks at ~1.4 Hz. A quantised S0
-  export was tried and rejected (towers misaligned); do not replace B with an
-  untested export.
+  short and the answer one sentence; small VLMs ramble otherwise.
+- Additional intents: `Intent.COUNT` ("how many people/cups are there?"),
+  `Intent.TIME` ("what time is it?"), `Intent.BRIGHTNESS` ("is it
+  bright/dark/dim here?" from frame luminance) and `Intent.CROWD` ("is it
+  crowded here?"). "What is X holding?" and floor-clean/spill questions are
+  `Intent.REASON` (person crop for he/she/they pronouns). "Is this path/road
+  clear?" is `Intent.GROUND`; "what does this map say?" is OCR-first READ;
+  `seat` aliases to `chair`, `people` to `person`. Low-confidence detector
+  boxes (< `Assistant.UNCERTAIN_SCORE = 0.60`) are answered with "I am not
+  sure" / "It could be..." in locate, describe, count, crowd and scene
+  summaries; CLIP verification distinguishes a confirmed low box from a
+  marginal one.
+- "What is X like?" / "what's X like?" is `Intent.DESCRIBE` (`_parse_like` in
+  `domain/intents.py`), including "what is he like?" -> person crop (centred
+  person first) and object targets -> CLIP/VLM full-frame fallback. `Describe
+  him/her/them` maps the pronoun to `person` in `_describe`.
+- Reading and reasoning intents: `Intent.READ` is OCR-first for labels,
+  dates, prices, mail, menus, route plates and appliance/screen text; it only
+  calls the VLM when OCR returned nothing. `Intent.REASON` handles visual
+  state/attribute questions (clothing sides/stains, stove/lock/blinds state,
+  one-way street, crosswalk, empty seat, wet floor, store open, what is on X,
+  dropped items) with a cautious VLM prompt and honest abstention. `_describe`
+  falls back to the whole frame for colour questions about unboxed items
+  (shirts/socks) when a real VLM is present. Sign questions stay in the harness.
+- Open-vocabulary search uses **MobileCLIP2-S2** (`adapters/models/clip.py`,
+  198 MB fp16, 256×256 input, 512-d embeddings). It is loaded lazily, embeds
+  the query once (cached, padded with id 0 to 77 tokens per `model_config`),
+  then scores frames; a hit gets localised by scoring left/centre/right strips.
+  Threshold default **0.22**; S2 scores on real photos: green pedestrian light
+  0.39 vs red 0.32, lamp photo street-lamp 0.30 vs bus-stop 0.21, bus-stop
+  photo bus-stop 0.33 vs lamp 0.20. Image encoding is ~60–80 ms on this CPU.
+  The RuteNL MobileCLIP2-B/S2 exports were broken (image tower overflowed to a
+  constant vector); the AX1Y2JP export is the verified one. Rebuild the
+  reference gallery after swapping weights.
 - `tools/fetch_models.py` checks exact byte counts: model repos that reuse
   filenames (the zipformer releases do) are refreshed instead of silently kept.
 
@@ -472,8 +542,10 @@ Rules that matter:
 
 ## Alert design rules (do not regress these)
 - **Path alerts are off by default** (`Settings.alerts_enabled = False`). The
-  user enables them with the title-bar speaker button or the “Alarm sounds
-  for path alerts” Settings switch. When on, the rules below apply.
+  user enables them with the title-bar speaker button, the “Alarm sounds
+  for path alerts” Settings switch, or voice/typed “alarm on” / “turn on
+  alarm”; “alarm off” disables. “is alarm on/off?” reports status. When on,
+  the rules below apply.
 - Default is a **soft two-note chime**, not a buzzer. No continuous tones, no
   square waves, no high-duty-cycle beeping: those read as alarm and mask
   traffic/footsteps.
@@ -521,7 +593,12 @@ Rules that matter:
   below 3 m, whole metres above.
 
 ## Testing notes
-- 635 unit tests, no camera or audio device required.
+- 879 unit tests, no camera or audio device required.
+- Reading/reasoning coverage: `tests/test_reading.py` (new intent set, OCR
+  parsers, real PP-OCRv6-small read of an MTR exit photo, YOLO26n name/labels,
+  OCR-first assistant reply, VLM fallback, cautious reasoning prompt);
+  `tests/test_vlm.py` (SmolVLM2 prompt template, preprocessing, cleaning,
+  legacy Qwen setting migration).
 - Sign/place coverage: `tests/test_signs.py` (parsing, concise answers, HSV
   candidates on the sample photos), `tests/test_harness.py` (schema, loop,
   evidence, missing-model degradation), `tests/test_memory.py` (pronouns,
@@ -536,9 +613,10 @@ Rules that matter:
   covers tilt compensation, declination and circular averaging;
   `tests/test_steps.py` covers footfall detection. `tests/test_motion.py`
   covers window buffering, the rule classifier and the TinyHAR unavailable
-  fallback; `tests/test_ocr.py` covers floor-label parsing and the optional
-  RapidOCR reader. `tests/test_gallery.py` covers city/lamp/bus reference
-  matching; the bus-stop guard is tested with a fake gallery so it stays fast.
+  fallback; `tests/test_ocr.py` covers floor-label parsing and degraded OCR;
+  `tests/test_reading.py` exercises the real PP-OCRv6-small bundle when present.
+  `tests/test_gallery.py` covers city/lamp/bus reference matching; the bus-stop
+  guard is tested with a fake gallery so it stays fast.
 - Navigation graph provenance: `src/assets/navigation/hk_central.json` is
   generated by `tools/build_osm_graph.py` from an OSM extract (© OpenStreetMap
   contributors, ODbL 1.0). Regenerate it with the queries in
@@ -555,7 +633,8 @@ Rules that matter:
 - `tests/conftest.py` redirects `domain.settings.default_path` to a temp file;
   `apply_settings` saves as a side effect, so without it a test run would
   rewrite the user's real `settings.json`. Keep that fixture autouse.
-- `test_yolo.py`, `test_paradee.py` and `test_asr.py` auto-skip when their assets are missing.
+- `test_yolo.py`, `test_paradee.py`, `test_asr.py`, `test_clip.py`, `test_gallery.py`,
+  `test_vlm.py` and `test_reading.py` auto-skip model tests when assets are missing.
 - `tests/test_assistant.py` shows the pattern for new tests: stub detector,
   stub source, `RecordingSpeaker`; drive `Assistant._analyze` twice because the
   tracker confirms on the second hit. Hands-free, echo-guard and silent-STOP
@@ -574,12 +653,13 @@ Rules that matter:
   `high_contrast` changes because font sizes/colours are baked into controls.
   The Save handler does this only when one of the two changed.
 - `Assistant.apply_settings()` must also update `self.harness.describer` when
-  the describer backend changes and `self.harness.clip_threshold` when the CLIP
-  threshold changes. The harness holds its own references; forgetting them
-  leaves sign questions using the previous model/threshold.
+  the describer backend changes, `self.harness.clip_threshold` when the CLIP
+  threshold changes, and `self.harness.text_reader` when the OCR backend
+  changes. The harness holds its own references; forgetting them leaves sign
+  questions using the previous model/threshold.
 - `Settings.asr_repair` is a plain boolean; no `normalized()` clamp is needed.
-  The Settings switch is labelled "Correct misheard transit words" and the
-  save test covers the persisted value.
+  The Settings switch is labelled "Correct misheard words and commands" and
+  the save test covers the persisted value.
 - Opening Settings calls `Assistant.pause_wake()` and sets `_settings_open`;
   the preview loop and `_refresh_status` stop pushing page patches, so a
   server-side value cannot race a slider/switch mid-edit. Closing resumes both.

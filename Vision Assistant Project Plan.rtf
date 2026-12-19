@@ -1,0 +1,263 @@
+{\rtf1\ansi\ansicpg1252\cocoartf2908
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;\f1\froman\fcharset0 Times-Roman;\f2\fnil\fcharset0 HelveticaNeue-Bold;
+\f3\fnil\fcharset0 HelveticaNeue;\f4\fnil\fcharset0 HelveticaNeue-Medium;}
+{\colortbl;\red255\green255\blue255;\red0\green0\blue0;\red255\green255\blue11;}
+{\*\expandedcolortbl;;\cssrgb\c0\c0\c0;\cssrgb\c100000\c100000\c0;}
+{\*\listtable{\list\listtemplateid1\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid1\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid1}
+{\list\listtemplateid2\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid101\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid2}
+{\list\listtemplateid3\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid201\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid3}
+{\list\listtemplateid4\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid301\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid4}
+{\list\listtemplateid5\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid401\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid5}
+{\list\listtemplateid6\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid501\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid6}
+{\list\listtemplateid7\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid601\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid7}
+{\list\listtemplateid8\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid701\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid8}
+{\list\listtemplateid9\listhybrid{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow0\levelstartat0\levelspace360\levelindent0{\*\levelmarker \{disc\}}{\leveltext\leveltemplateid801\'01\uc0\u8226 ;}{\levelnumbers;}\fi-360\li720\lin720 }{\listname ;}\listid9}}
+{\*\listoverridetable{\listoverride\listid1\listoverridecount0\ls1}{\listoverride\listid2\listoverridecount0\ls2}{\listoverride\listid3\listoverridecount0\ls3}{\listoverride\listid4\listoverridecount0\ls4}{\listoverride\listid5\listoverridecount0\ls5}{\listoverride\listid6\listoverridecount0\ls6}{\listoverride\listid7\listoverridecount0\ls7}{\listoverride\listid8\listoverridecount0\ls8}{\listoverride\listid9\listoverridecount0\ls9}}
+\paperw11900\paperh16840\margl1440\margr1440\vieww11520\viewh8400\viewkind0
+\pard\tx720\tx1440\tx2160\tx2880\tx3600\tx4320\tx5040\tx5760\tx6480\tx7200\tx7920\tx8640\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 1. Please use Serena MCP and Flet MCP to review the code and the syntax of this project\
+2. We need to improve this project\
+3. This project is a vision assistant for visually impaired people, it will not be the primary aid. The primary aid will be their canes and dogs, but this can be handy when necessary.\
+4. We should use yolo26n for detection of objects and obstacles and to box those objects together.\
+5. We use MobileClip2 in order to classify objects into different categories. This one can complement yolo.\
+6. We use OCR to read labels and panels, letters, and addresses and bus route plates and HK MTR exit signs and direction signs.\
+7. We use VLM in order to do reasoning, for example, what is the color, and what is on something, what is something like, and what is this place, what is it like?\
+8. Because VLM is slow, we try to use yolo, mobile clip, and OCR as much as possible to improve speed.\
+9. Change yolo11n to yolo26n\
+10. Change MobileClip2-B to MobileClip-S2\
+11. Replace Qwen 3.5 0.8B with 
+\f1 \expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 SmolVLM2 (500M)\
+
+\f0 12. This object should be able to identify common objects indoors and outdoors including bus stop and bus stop plates and MTR/subways and signs\
+13. This app should be able to answer most of these questions:\
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 \strokec2 1. Object & Product Identification\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls1\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What is this can/box/bottle?"
+\f3\b0  (Distinguishing between identical-feeling containers, such as canned soup vs. canned beans, or shampoo vs. conditioner).\
+\ls1\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What color is this shirt/sock?"
+\f3\b0  (Checking if clothes match, finding a specific color, or separating darks from whites for laundry).\
+\ls1\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Which side is the front/back?"
+\f3\b0  or 
+\f2\b "Is this inside out?"
+\f3\b0  (Especially for shirts without obvious tags or seams).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls1\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is there a stain on this?"
+\f3\b0  (Checking clothes, tablecloths, or furniture before leaving the house or hosting guests).\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 2. Dates, Labels & Text\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls2\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "When does this expire?"
+\f3\b0  (Checking milk cartons, meat, or medication where dates are printed rather than raised).\
+\ls2\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What are the cooking instructions on this?"
+\f3\b0  (Reading microwave times, oven temperatures, or stovetop directions).\
+\ls2\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What does this mail/bill say?"
+\f3\b0  (Sorting junk mail from important documents or reading handwritten notes).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls2\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "How much is this?"
+\f3\b0  or 
+\f2\b "What is this receipt for?"
+\f3\b0 \
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 3. Appliances, Screens & Settings\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls3\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What temperature is the thermostat/oven set to?"
+\f3\b0  (Many modern appliances use flat touchscreens without tactile buttons).\
+\ls3\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Which cycle is the washing machine/dishwasher on?"
+\f3\b0 \
+\ls3\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is the stove/oven/iron turned off?"
+\f3\b0  (Safety checks for dial positions or indicator lights).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls3\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What is wrong with the TV/computer screen?"
+\f3\b0  (Asking why a device isn't responding, or what an error pop-up says).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls4\ilvl0\cf0 \
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 5. Spatial Awareness & Dropped Items\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls5\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Where did my [keys/phone/cane] go?"
+\f3\b0  (When an item was moved by someone else in the house).\
+\ls5\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Did I drop something over here?"
+\f3\b0  (When a small, quiet object falls and doesn't make an audible sound on a rug or carpet).\
+\ls5\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is the door/window locked?"
+\f3\b0  or 
+\f2\b "Are the blinds open?"
+\f3\b0  (Checking privacy and lighting levels, especially at night when visitors are over).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls5\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is the dog/cat in the room?"
+\f3\b0  (Locating quiet pets to avoid tripping or accidentally letting them outside).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+
+\f2\b \cf0 Outdoors:\
+\pard\pardeftab720\partightenfactor0
+
+\f3\b0\fs28 \cf0 \
+\pard\pardeftab720\partightenfactor0
+
+\fs32 \cf0 \strokec2 Outdoors, blind and visually impaired people most commonly ask questions about 
+\f4 \cb3 navigation, public transit, obstacles, and signage
+\f3 \cb1 . While Orientation and Mobility (O&M) training, guide dogs, white canes, and GPS apps (like Soundscape or Lazarillo) handle much of the heavy lifting, unpredictable outdoor environments often require quick verification from passersby or sighted companions.\
+Here are the most common categories of questions asked outdoors:\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \strokec2 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 1. Street Crossings & Traffic\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls6\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is the walk signal on?"
+\f3\b0  (At intersections without audible pedestrian signals, or when traffic noise drowns out the audio cue).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls6\ilvl0\cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}What is the traffic light?\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 \
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls6\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Are there any cars coming?"
+\f3\b0  or 
+\f2\b "Is this a one-way street?"
+\f3\b0  (Especially relevant with quiet electric vehicles or at complex, multi-lane intersections).\
+\ls6\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Where is the crosswalk/curb cut?"
+\f3\b0  (Confirming alignment before stepping off the sidewalk so they don't veer into traffic).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls6\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is that car waiting for me to cross?"
+\f3\b0  (Since they cannot make eye contact with drivers to confirm a wave-through).\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \strokec2 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 2. Public Transportation\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls7\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What number/route is this bus?"
+\f3\b0  (When multiple buses pull up to a stop at the same time, or the external speaker isn't working).\
+\ls7\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Does this train/bus go to [Destination]?"
+\f3\b0  (Confirming direction of travel on a platform or at a stop).\
+\ls7\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Where is the bus stop/station entrance?"
+\f3\b0  (Finding exact pole locations, temporary stop relocations, or subway stairs/elevators).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls7\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is there an empty seat?"
+\f3\b0  (On crowded buses or trains, rather than accidentally sitting on someone or a bag).\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \strokec2 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 4. Obstacles & Sidewalk Hazards\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls8\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Why is the sidewalk blocked?"
+\f3\b0  (Navigating around sudden construction zones, scaffolding, delivery trucks, or outdoor restaurant seating).\
+\ls8\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Are there stairs or a step up/down here?"
+\f3\b0  (Especially unmarked single steps, uneven pavement, or steep drop-offs).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls8\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is that a wet floor/puddle/ice patch?"
+\f3\b0  (Avoiding slips in bad weather).\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \strokec2 \
+\pard\pardeftab720\partightenfactor0
+
+\f2\b\fs40 \cf0 5. Signs, Menus & Storefronts\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\sa240\partightenfactor0
+\ls9\ilvl0
+\fs32 \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What does that sign say?"
+\f3\b0  (Reading temporary "Closed" signs, detour notices, or street banners).\
+\ls9\ilvl0
+\f2\b \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "What is on the menu board?"
+\f3\b0  (At outdoor walk-up windows or cafes without accessible digital menus).\
+\pard\tx220\tx720\pardeftab720\li720\fi-720\partightenfactor0
+\ls9\ilvl0
+\f2\b \cf0 \kerning1\expnd0\expndtw0 \outl0\strokewidth0 {\listtext	\uc0\u8226 	}\expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 "Is this store open?"
+\f3\b0  (Checking lights or posted hours when a door is locked).\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \strokec2 \
+\pard\pardeftab720\partightenfactor0
+
+\fs32 \cf0 \strokec2 Would you like to know the 
+\f2\b \ul best ways to give directions
+\f3\b0 \ulnone  to a blind person outdoors, or are you looking into 
+\f2\b \ul outdoor assistive apps and navigation tools
+\f3\b0 \ulnone ?\
+\pard\pardeftab720\partightenfactor0
+
+\fs28 \cf0 \strokec2 \
+\
+\
+\
+\
+\
+\
+\
+\
+}

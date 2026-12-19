@@ -1,6 +1,6 @@
 {
   "note": "Embeddings derived from sample_photos; verify source photo licences before distribution.",
-  "model": "MobileCLIP2-B",
+  "model": "MobileCLIP2-S2",
   "entries": [
     {
       "file": "sample_photos/HK/Hong_Kong_Night_Skyline.jpg",

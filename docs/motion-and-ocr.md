@@ -1,12 +1,14 @@
 # Vertical motion (TinyHAR-style) and floor-sign OCR
 
-This note covers the two optional models for floor context:
+This note covers two floor-context helpers:
 
-1. a TinyHAR-style 1D CNN over IMU + barometer windows;
-2. PP-OCR/RapidOCR to read floor numbers from a sign.
+1. a TinyHAR-style 1D CNN over IMU + barometer windows (optional);
+2. PP-OCRv6-small to read floor numbers from a sign and text from labels,
+   panels, plates and screens (bundled).
 
-Both are optional. The app runs without either: the motion pipeline falls back
-to a deterministic rule classifier and the OCR reader reports unavailable.
+Without TinyHAR the motion pipeline falls back to a deterministic rule
+classifier. Without the PP-OCR weights or the `rapidocr` post-processing
+package the OCR reader reports unavailable.
 
 ## TinyHAR-style vertical motion
 
@@ -60,63 +62,53 @@ Report a confusion matrix, not overall accuracy. The dangerous confusion is
 floor advice. Keep a held-out building/session. The rule classifier is a
 baseline, not a replacement for measured data.
 
-## Floor-sign OCR (PP-OCR / RapidOCR)
+## OCR (PP-OCRv6-small)
 
 ### Why
 Barometry gives relative height; a floor sign gives an absolute floor. OCR is
-a correction, not the primary altitude source.
+a correction, not the primary altitude source. The same reader also handles
+product labels, expiry dates, prices, mail, menus, address plates, bus route
+plates and screen text.
 
-### Install
-RapidOCR packages the PP-OCR ONNX detection + recognition models:
+### Models and install
+The ONNX weights are bundled under `src/assets/models/ppocr-v6-small/`
+(downloaded by `tools/fetch_models.py`):
 
-```bash
-pip install rapidocr onnxruntime
-# RapidOCR declares opencv-python, but this project uses the headless build:
-pip uninstall -y opencv-python
-```
+- `PP-OCRv6_det_small.onnx` — text detection (9.9 MB)
+- `PP-OCRv6_rec_small.onnx` — text recognition (21.2 MB, character list embedded)
+- `ch_ppocr_mobile_v2.0_cls_mobile.onnx` — 180° line classifier (0.6 MB)
 
-**Do not keep both OpenCV wheels installed.** `opencv-python` and
-`opencv-python-headless` both own `cv2`; installing them together can break
-image preprocessing (including the CLIP tower). Keep only
-`opencv-python-headless`.
-
-RapidOCR 3.x supports Python 3.13/3.14; the older
-`rapidocr-onnxruntime` package is capped below 3.13. Verify the wheel's models
-are cached (or point the engine at local model files) before shipping — the
-runtime must not download anything.
-
-It is not a runtime dependency of the app. Without it,
-`Assistant.read_floor_sign()` says “Floor-sign reading is not installed.”
-PP-OCRv5 mobile det+rec can be used through the same `TextLine` interface if
-you export/serve it yourself; measure the size/quality trade-off on real HK
-lift panels first.
+`rapidocr>=3.10.0` is a runtime dependency for pre/post-processing only; the
+adapter passes the bundled paths explicitly, so RapidOCR never downloads
+anything. **Do not keep both OpenCV wheels installed** — use
+`opencv-python-headless` only.
 
 ### Use
 ```python
 reply = await assistant.read_floor_sign()
 # "I read floor 12. You are on floor 12; ..."
 ```
+Floor numbers are also a voice/text intent: **“what floor am I on?”**,
+“which floor is this?”, “read the floor sign”, “am I upstairs?”.
 
-It is also a voice/text intent: **“what floor am I on?”**, “which floor is
-this?”, “read the floor sign”, “am I upstairs?” all route to the OCR reader.
+OCR-first reading intents (`Intent.READ` in `domain/intents.py`) cover:
+- labels, packages, mail, bills, receipts, menus, address plates;
+- expiry dates and cooking/heating instructions;
+- bus route/number plates and “does this train/bus go to …”;
+- thermostat/oven/display temperature, washing-machine cycle, screen errors.
 
-The parser in `domain/ocr.py` understands:
-
-- `12/F`, `12 / F`
-- `Level 3`, `Floor 7`, `L3`
-- `3rd floor`
-- `12樓` / `12楼`
-- `G`, `GF`, `Ground Floor`, `地下`
-- `B1`, `Basement 2`, `地庫2`
-- `LG` / `Lower Ground`, `UG` / `Upper Ground`
-
-It rejects non-floor text (“Exit B”, “Fire exit”). `floor_from_lines()` picks
-the most confident matching line. A reading below 0.4 confidence is ignored.
+`domain/ocr.py` parses `12/F`, `Level 3`, `G`, `地下`, `B1`, `地庫2`, dates
+(`BEST BEFORE 12/2027`, `2027-01-15`, `15 Jan 2027`), prices (`$24.50`,
+`HK$ 24.50`), temperatures and bus routes. If OCR finds no text, the assistant
+falls back to SmolVLM2-500M for a cautious answer. Sign questions run OCR on
+the sign crop inside `app/harness.py` before any VLM pass.
 
 ### Safety
 - Never use a floor sign as permission to move. It only corrects the estimate.
 - If the sign is ambiguous or low-confidence, say “I can’t read a floor number”
   and keep the barometer estimate.
+- Reading answers are phrased as observations (“I read…”, “It says…”) and
+  remind the user to check dates/locks/appliances when it matters.
 - The user can always ask “where is the lift/exit”; the app should answer with
   a request to staff or the green exit signs, not a guessed route.
 
@@ -125,11 +117,10 @@ the most confident matching line. A reading below 0.4 confidence is ignored.
 The suggested `AmmarAlmzayek/dfc2023-crosscity-bins-e2s0` is a satellite
 building-height model (nDSM from a 512×512 RGB tile). It predicts roof height,
 not the wearer’s floor, and needs PyTorch/CUDA plus georeferenced imagery.
-It is rejected for runtime. Use barometry + motion + optional floor-sign OCR.
+It is rejected for runtime. Use barometry + motion + bundled PP-OCRv6-small.
 
 ## Licences
 
 - TinyHAR-style training/export code here: Apache-2.0.
-- RapidOCR / PP-OCR models: Apache-2.0; the `rapidocr` wheel carries
-  its own notices.
+- PP-OCRv6-small / RapidOCR models: Apache-2.0; keep RapidOCR notices.
 - Training data is yours; do not commit it to `src/assets/models`.

@@ -2,554 +2,402 @@
 
 # VisionAssist
 
-A wearable-style assistant for blind and low-vision users. A camera watches the
-path ahead, **warns with quiet non-verbal sounds before something becomes an
-obstacle**, and answers spoken questions about what is in front of the user.
+An offline, on-device vision assistant for blind and low-vision users. A camera
+watches the path ahead, **warns with quiet non-verbal sounds before something
+becomes an obstacle**, and answers spoken questions about what is in front of
+the user — signs, labels, dates, bus routes, colours, rooms and routes.
 
-> **The app does not need an internet connection.** All AI models are embedded
-> locally in `src/assets/models/` and run on-device with ONNX Runtime /
-> sherpa-onnx. There are no API keys, no cloud inference, no telemetry, and no
-> runtime downloads. PyTorch and transformer runtimes are not needed.
+> **VisionAssist is an assistive aid, not a mobility device.** It does not
+> replace a white cane, a guide dog or a human guide. Detectors miss objects,
+> readings can be wrong, and a phone can lose power or audio. Keep using your
+> primary mobility aid.
+
+> **Fully offline at runtime.** All models live in `src/assets/models/` and run
+> with ONNX Runtime / sherpa-onnx. No cloud inference, no API keys, no telemetry
+> and no runtime downloads.
 
 ![VisionAssist running on macOS](docs/vision-assistant.jpg)
 
-*Live preview with YOLO boxes, distance status, the answer panel, and the
+*Live preview with YOLO26n boxes, distance status, the answer panel and the
 1.0 m / 0.6 m alert legend.*
 
-## 1. What the project is about
-
-VisionAssist is a [Flet](https://flet.dev) demo for a head-mounted or
-phone-based visual assistant. The intended user is a blind person walking with
-a camera, microphone and speaker; the current demo runs on a laptop and is
-designed for an Android phone later.
+## 1. What it does
 
 The design principle is **sound only when it helps**:
 
 - The path is monitored continuously, but the assistant stays quiet for objects
-  farther than the configured warning distance (default **1.0 m**).
+  farther than the warning distance (default **1.0 m**).
 - Warnings are short two-note chimes, not alarms. Rhythm encodes distance,
-  stereo balance encodes direction, and pitch encodes floor/waist/head height.
-- Spoken answers are used only when the user asks a question. A soft earcon
-  acknowledges a request while a model thinks.
-- Hands-free is the default: a recognised scene command is answered without
-  “Hey Vision”, and background chatter is ignored. The wake phrase remains
-  available for noisy rooms, and Talk/shake/typing remain first-class fallbacks.
-- Everything runs on-device; wake speech is transcribed locally and is never
-  uploaded or written to disk.
-
-### No internet connection required
-
-The running app is **fully offline**:
-
-- The YOLO detector, Silero VAD, Parakeet ASR, Paradee TTS, MobileCLIP2-B and
-  Qwen3.5 VLM are all embedded as local ONNX files in `src/assets/models/`.
-- No image, audio or transcript is sent to a server. There is no cloud model,
-  no API key, and no telemetry.
-- Once the app and models are installed, the camera, warnings, wake word,
-  speech recognition, search and spoken answers work with the network cable
-  unplugged.
-
-Internet is needed only for the **one-time installation**, not for using the
-app: cloning the repository, installing Python packages, downloading the model
-weights, and (for a source checkout) Flet’s first-run desktop client download.
-A packaged desktop/Android build contains the client and the model weights, so
-it starts offline. The web build is UI-only and intentionally excludes the
-models. If you are installing on an offline machine, copy
-`src/assets/models/` from a prepared machine or download the wheels/models
-first.
-
-## 2. The three main functions
+  stereo balance encodes direction, and pitch encodes height.
+- Spoken answers are only used when the user asks. A soft earcon acknowledges
+  the request while a model thinks.
+- **Always-on listening is off by default** (`wake_enabled = False`); path
+  alerts are also off by default (`alerts_enabled = False`). Turn them on from
+  Settings, by tapping the speaker button, or with voice/typed commands:
+  **“alarm on/off”**, **“turn on/off alarm”**, **“wake up on/off”**,
+  **“turn on/off wake up”**. Ask **“is alarm on/off?”** or **“is wake up
+  on/off?”** for a yes/no status answer. When wake listening is on, recognised
+  commands are hands-free and background chatter is ignored by a nearby-voice
+  gate; the Talk button, shake-to-talk and typed commands always work.
+- For partial vision, Settings has a text-size slider and high contrast; every
+  colour cue is also written out in words.
 
 ### 1. Non-verbal obstacle warnings
 
-The camera frame goes through YOLO11n, a small tracker, a walking-corridor
-filter, and ground-plane distance geometry. An object that is confirmed and
-inside the middle of the view can trigger a chime:
+The camera frame goes through **YOLO26n**, a small tracker, a walking-corridor
+filter and ground-plane distance geometry. A confirmed object in the middle of
+the view can trigger a chime:
 
-- **beyond 1.0 m** — silent (the default `alert_near_m`);
+- **beyond 1.0 m** — silent (`alert_near_m`);
 - **0.6–1.0 m** — one quiet chime (`alert_close_m`);
-- **under 0.6 m** — a quicker, higher-urgency pattern;
-- a box that fills most of the frame or is clipped by the bottom edge is
-  reported as **“very close”** even when geometry has no usable floor point.
+- **under 0.6 m** — a quicker pattern + haptic;
+- a box filling most of the frame or clipped at the bottom is **“very close”**
+  even when geometry has no floor point.
 
-The default is deliberately a soft chime, never a buzzer. Alert styles are
-`soft`, `ticks`, `voice`, `haptic`, and `off`. **Path alerts are off by
-default**; turn them on with the speaker button in the title bar or the
-“Alarm sounds for path alerts” switch in Settings. The chime **ducks to 12 %
-while the user speaks** and restores afterwards, so it cannot mask the wake
-phrase or a question.
+**Path alerts are off by default.** Turn them on with the speaker button in the
+title bar or Settings → “Alarm sounds for path alerts”. Styles: `soft` (default
+two-note chime), `ticks`, `voice` (one word “Careful.” when close), `haptic`,
+`off`. The chime ducks to 12 % while the user speaks.
 
-### 2. Spoken scene questions and descriptions
+Distance is metric ground-plane geometry (box-bottom contact point, camera
+height/tilt/HFOV), not apparent size; a contact point above the horizon never
+alerts. Settings includes presets (“Laptop on a desk”, “Wearable”) and a
+known-distance **Calibrate** button for `distance_scale`.
 
-**Scan with your voice, hands-free.** The app listens continuously with
-Silero VAD and answers a recognised command without a wake phrase: just say
-“What is in front of me?”, “Is there a cup?”, or “Describe it”. Background
-conversation that is not a command is ignored. “Hey Vision” still works, and
-you can tap **Talk**, shake the phone, or type instead.
+### 2. Spoken questions and answers
 
-Hands-free commands also pass a **nearby-voice gate**: a loudness/room-noise
-test estimates whether the speaker is close (default: within about 1.5 m and
-at least 6 dB above the room noise). A passer-by several metres away is
-ignored. The gate is a proximity estimate, not speaker recognition — a loud
-nearby TV or a shout can still get through — and the wake phrase is always
-accepted. Settings → “Only answer nearby voices”, “Ignore voices farther
-than”, “Voice must be this far above room noise”, and “Use my last voice
-level” let you calibrate it to your own voice. The first accepted wake phrase,
-Talk press or hands-free command also learns your level automatically.
+Say **“What is in front of me?”**, tap **Talk**, shake the phone, or type.
 
-- “What is in front of me?” → a terse list of the largest objects, their
-  distance, and their direction.
-- “Is there a cup?” / “Where is the chair?” → answered from live frames, with
-  everyday words mapped to COCO labels (`mug` → `cup`, `sofa` → `couch`).
-  Low-confidence or fuzzy detector matches are verified against the crop with
-  MobileCLIP2; if the crop does not support the word, the app says it cannot
-  see it instead of insisting on the detector label.
-- “Describe my keys / glasses” → for objects outside COCO, MobileCLIP2 locates
-  the best left/centre/right strip and Qwen describes that crop, so
-  open-vocabulary objects are not limited to YOLO’s 80 classes.
-- “Describe it” / “What colour is the cup?” → Qwen3.5-0.8B describes the
-  largest object (or the named object) in one short sentence.
-- “Find my keys” / “I’m looking for a mug” → starts a 12-second panning search
-  using MobileCLIP2-B, then announces position and distance when it sees a
-  stable match.
+| Question type | Examples | Fast path |
+| --- | --- | --- |
+| Scene | “What is in front of me?”, “Is anything blocking my way?” | YOLO26n + tracker |
+| Check / locate | “Is there a cup?”, “Where is my bag?”, “Where did my keys go?” | YOLO26n → MobileCLIP2-S2 open-vocabulary fallback → VLM crop |
+| Find | “I’m looking for my keys” | 12-second panning search with MobileCLIP2-S2 |
+| Describe / reason | “Describe it”, “What is this like?”, “What is he like?”, “What’s the bookshelf like?”, “Describe him”, “What colour is the cup?”, “Is this inside out?”, “Is the stove off?”, “Are the blinds open?”, “Which side is the front?”, “Is there a stain on this?”, “What is on the table?”, “What is this can?” | SmolVLM2-500M on the object/person crop or whole frame |
+| Read text (OCR first) | “Read this label”, “What does this mail say?”, “When does this expire?”, “What are the cooking instructions?”, “How much is this?”, “What is this receipt for?”, “What is the menu board?” , “What is this address?”, “What number is this bus?”, “Does this train go to Central?”, “What temperature is the thermostat set to?”, “Which cycle is the washing machine on?”, “What is wrong with the TV screen?” | PP-OCRv6-small text reader; SmolVLM2 only if no text was found |
+| Signs / places | “What does the sign say?”, “Where is exit B?”, “Which direction is this exit?”, “Is this a bus stop?”, “Which station is this?”, “What does that sign say?” | OpenCV sign shapes → MobileCLIP2-S2 classification → PP-OCRv6-small on the crop → SmolVLM2 only if fields are missing |
+| Outdoor | “Is the walk signal on?”, “Are there any cars coming?”, “Where is the crosswalk?”, “Are there stairs here?”, “Is that a wet floor?”, “Is the sidewalk blocked?”, “Is this a one-way street?”, “Is this store open?”, “Is there an empty seat?” | Traffic-light CNN, depth model, track kinematics, segmentation, VLM reasoning with abstention |
+| Count / scene state | “How many people are there?”, “How many cups are there?”, “What time is it?”, “Is it bright/dark/dim here?”, “Is it crowded here?” | YOLO count (hedged when low confidence), system clock, frame luminance, person count |
+| City / surface | “What city is this?”, “Is this a road or a promenade?” | local MobileCLIP2-S2 reference gallery + VLM/segmentation |
+| Navigation | “Take me to Central”, “Yes”, “How far?”, “Repeat”, “Stop” | OSM Central pedestrian graph + heading/barometer advice |
+| Social / home | “Who is in front of me?”, “What’s/Who’s nearby?”, “Describe/Tell me about him/her/it”, “What is he/she/it/they doing?”, “What is he/she/it holding?”, “How many people/cups are there?”, “What is on the desk/table/chair/something?”, “What colour is it?”, “What time is it?”, “Is it bright/dark/dim here?”, “Is it crowded here?”, “Where is the seat?”, “Is the door open/closed?”, “Is the floor clean?”, “Are there any spills on the floor?”, “What does this map say?”, “Is this path/road clear?” | YOLO counts, frame luminance, system clock, person crop + SmolVLM2, OCR map reading, depth ground check; low-confidence detections are hedged with “I am not sure” / “It could be…” |
+| Motion / actions | “Is that car moving?”, “What is that person doing?” | track kinematics + MoveNet pose rules, SmolVLM2 fallback when pose abstains |
 
-**Signs, bus stops and MTR exits.** The same question can be about signage:
-“What does the sign say?”, “Is this a bus stop?”, “Where is exit B?”, “Which
-direction is this exit?”, “What type of sign is this?”. A small harness runs a
-fixed loop over three tools — deterministic OpenCV sign shapes (green EXIT
-panel, red MTR logo, dark direction panel, yellow/blue bus-stop pole),
-MobileCLIP2 zero-shot confirmation, then Qwen reading the crop at a larger
-image size — and stops as soon as it has a short answer. Answers stay under
-about 18 words: “Exit B is on your right, toward First Street.” Missing
-models degrade to the next tool instead of failing. A weak shape candidate in
-an ordinary room is rejected unless MobileCLIP2 supports it or the VLM supplies
-a concrete route/station/exit field, so a yellow bin is not announced as a bus
-stop.
+OCR questions are answered **OCR-first** so common reading tasks are fast
+(~0.2–0.4 s) and do not depend on the VLM. The VLM is used for visual
+reasoning and as a fallback when OCR finds no text. Answers are kept short
+(one sentence, generally ≤ 20 words) so speech does not overload the user.
 
-Room and place questions (“What is this place?”, “Where am I?”, “Describe this
-room”) deliberately bypass the Hong Kong sign harness and describe the whole
-frame with Qwen. The console prints a `[scene]` line with the exact detections
-and boxes, each model output (`[vlm]`, `[harness]`), and an `[answer]` line with
-the final reply, so a wrong answer can be traced to the frame or the model.
+MTR exit signs have a Hong Kong-specific layout: the green EXIT panel is
+expanded to the destination panel, the exit letter/English destination are
+parsed into typed fields (`domain/signs.py`), and bilingual text prefers the
+English half for the English voice. Weak shape candidates in an ordinary room
+are rejected unless CLIP supports the class or the reading supplies a concrete
+field, so a yellow bin is not announced as a bus stop.
 
-The assistant also keeps a short **conversation memory**, so “it”, “there” and
-“the sign” refer to what you just asked about rather than to the largest box
-in view. A transit vocabulary corrects Parakeet’s most common mishearings
-(“where is the acid/essay/asset” → “where is the exit”, “bust stop” → “bus
-stop”) before the command is parsed; it is domain-gated so general questions
-are left alone. ASR repair can be switched off in Settings (“Correct misheard
-transit words”); memory always follows the last answer. The vocabulary covers
-common objects at home, in an office and in the street, plus Hong Kong transit
-terms.
+The assistant keeps a short **conversation memory** (90 s, 12 turns) so “it”,
+“there”, “the sign” and person pronouns (`he/him/she/her/they/them`) refer to
+what was just discussed. For example, “who is behind me?” remembers the
+person and their crop box; “describe him” and “what is he doing?” use the same
+person. Count results are stored separately (`primary=False`) and passed as
+context to later VLM prompts, e.g. “how many cups?” → “There are 2 cups.” →
+“describe this table” keeps the description consistent with the 2 cups. A deterministic transit
+repair step fixes common Parakeet mishearings (“acid/essay/asset” → “exit”,
+“bust stop” → “bus stop”) only when a place cue is present. The vocabulary in
+`domain/lexicon.py` covers home, office, street and transit objects plus common
+clothing, packaged products and appliances.
+
+### 3. Accessibility and control
+
+Settings (gear icon) adjust detection confidence, minimum size, warning/close
+distances, alert style/volume, camera geometry/calibration, surface height,
+voice/speed, wake phrase, hands-free mode, microphone sensitivity, nearby-voice
+gate, greeting name, transit repair, description detail, CLIP threshold and
+backend selection. Settings persist to the user config directory; a save error
+is shown and spoken, never silently reverted.
+
+Fallbacks are always available: **Talk**, **shake to talk** (mobile), and the
+typed command box. Icon buttons have tooltips and semantic labels for screen
+readers. Wake is never the only way to start a request.
+
+### Confidence and refusal
+When a YOLO box is below `UNCERTAIN_SCORE` (0.60), answers are hedged unless
+CLIP strongly confirms the crop: locations/yes-no checks say “It could be …;
+I am not sure.”, descriptions are prefixed “It could be.”, and scene
+summaries/counts/crowd answers say “I am not sure…”. A CLIP-only match near
+the threshold is hedged the same way; a box CLIP clearly rejects is treated as
+not seen. VLM answers are instructed to say when something is not clearly
+visible rather than guess.
 
 Silero VAD segments speech, Parakeet TDT 110M transcribes it, and Paradee-8M
-speaks the answer. A follow-up can be asked without the wake phrase for 6
-seconds after an answer. Control commands (“stop”, “mute”, “help”) still need
-the wake phrase or a follow-up window, so a television saying “stop” cannot
-silence the path alerts.
+speaks the answer. A deterministic offline repair layer fixes common transit
+mishearings (“acid/essay/asset” → “exit”, “bust stop” → “bus stop”), repairs
+one-edit hotwords (“lable” → “label”, “behine” → “behind”), and extracts a
+recognised command from short noisy transcripts (e.g. a garbled sentence that
+still contains “What’s behind me?”). Transcripts longer than the hands-free
+limit are never shortened, so background conversation stays ignored. The
+microphone path includes a 90 Hz high-pass filter, VAD context padding, peak
+normalisation for ASR (never for the voice gate), and alert ducking while the
+user speaks.
 
-### 3. Settings, accessibility and control
+## 2. AI models
 
-Everything is adjustable live from the gear menu: detection confidence,
-minimum object size, warning/close distances, alert style and volume, camera
-height/tilt/FOV, surface height, distance calibration, voice/speed, wake
-phrase, hands-free mode, microphone sensitivity, the nearby-voice gate, greeting
-name, transit-word repair, camera field of view, description detail, and the
-description/ASR backend. Settings persist to the user config directory; the app
-shows an error instead of silently reverting if the file cannot be written.
-
-For people with partial vision, Settings also has a **text-size slider** and a
-**high-contrast** switch. The current listening state is shown in large type,
-and every colour cue is also written out (“person, very close, ahead”), so
-colour is never the only signal.
-
-Accessibility fallbacks are always available: **Talk** button, **shake to
-talk** (mobile), and a typed command box. Wake is never the only way to start
-a request.
-
-### Safety and limitations
-
-VisionAssist is an **assistive aid, not a mobility device**. It does not
-replace a white cane, a guide dog, or a human guide, and it must not be relied
-on for safety-critical decisions. The detector misses objects, the distance
-model can be wrong, and the app can lose power or audio. Always keep using
-your primary mobility aid. The startup greeting, the Help answer, and the
-Alert legend in the app all repeat this warning.
-
-## 3. Modules and AI models
-
-### AI models
-
-All weights live in `src/assets/models/` and are gitignored; `tools/fetch_models.py`
-downloads them. The default bundle is about **178 MB**; the optional vision
-bundles add about **1.3 GB**.
+All weights live in `src/assets/models/` (gitignored except `README.md`);
+`tools/fetch_models.py` downloads them. The **core** bundle is about 250 MB;
+`--vision` adds about 660 MB for open-vocabulary search and the VLM.
 
 | Model | Role | Files | Size | Licence |
 | --- | --- | --- | ---: | --- |
-| **YOLO11n** | Object detection, 80 COCO classes | `yolo11n/yolo11n.onnx` + `config.json` | 10.7 MB | AGPL-3.0 (Ultralytics) |
-| **MoveNet Lightning** | Person pose → walking/standing/sitting/waving/fallen | `movenet/model.onnx` | 9 MB | Apache-2.0 |
+| **YOLO26n** | Object detection, 80 COCO classes (NMS-free end-to-end) | `yolo26n/yolo26n.onnx` + `config.json` | 9.9 MB | AGPL-3.0 (Ultralytics) |
+| **MoveNet Lightning** | Person pose → walking/standing/sitting/waving/fallen | `movenet/model.onnx` | 9.4 MB | Apache-2.0 |
 | **Silero VAD** int8 | Speech activity / end-of-utterance | `silero-vad/silero_vad.onnx` | 0.6 MB | MIT |
 | **Parakeet TDT 110M** int8 | Speech recognition (default ASR) | `asr-parakeet-110m/*.int8.onnx` + `tokens.txt` | 136 MB | **CC-BY-4.0, NVIDIA** |
 | **Paradee-8M v1.3** int8 | Text to speech, 24 kHz | `paradee/paradee_int8.onnx` + `config.json` | 8.5 MB | Apache-2.0 |
-| **misaki English G2P** | Grapheme-to-phoneme for Paradee | `g2p/{us,gb}_{gold,silver}.json` | 12.6 MB | Apache-2.0 |
-| **MobileCLIP2-B** | Open-vocabulary image/text search (optional) | `mobileclip2-b/image.onnx` + data, `text.onnx` + data | 578 MB | `apple-amlr` (research) |
-| **Qwen3.5-0.8B** q4 ONNX | Vision-language descriptions and questions (optional) | `qwen3.5-0.8b/onnx/*_q4.onnx` + data | 737 MB | Apache-2.0 |
+| **misaki English G2P** | Grapheme-to-phoneme lexicons | `g2p/{us,gb}_{gold,silver}.json` | 12.6 MB | Apache-2.0 |
+| **PP-OCRv6-small** | Text detection + recognition + line orientation (labels, signs, plates, screens) | `ppocr-v6-small/PP-OCRv6_{det,rec}_small.onnx`, `ch_ppocr_mobile_v2.0_cls_mobile.onnx` | 31.7 MB | Apache-2.0 |
+| **Depth Anything V2 Small** | Relative depth profile for step/kerb questions | `depth-anything-v2-small/model_quantized.onnx` | 27.3 MB | Apache-2.0 |
+| **SegFormer-B0 (ADE20K)** | Coarse road/pavement/stairs/indoor surface shares | `segformer/model_quantized.onnx` + `config.json` | 4.4 MB | NVIDIA SegFormer (see upstream) |
+| **Autoware pedestrian light CNN** | Red/green/unknown pedestrian signal reading | `traffic-light/ped_traffic_light.onnx` + labels | 8.9 MB | Apache-2.0 |
+| **MobileCLIP2-S2** fp16 *(optional)* | Open-vocabulary image/text search, sign classification, reference gallery | `mobileclip2-s2/image.onnx`, `text.onnx`, `tokenizer.json` | 198 MB | `apple-amlr` |
+| **SmolVLM2-500M** q4 ONNX *(optional)* | Vision-language description and reasoning | `smolvlm2-500m/{decoder_model_merged,embed_tokens,vision_encoder}_q4.onnx` + tokenizer/config | 485 MB | Apache-2.0 |
+| **Streaming zipformer** *(optional `--partials`)* | Live ASR partials | `asr-zipformer-en/*` | 73 MB | Apache-2.0 |
 
-Provenance, exact file names and source URLs are in
-[`src/assets/models/README.md`](src/assets/models/README.md).
+Provenance, exact files and source links are in
+[`src/assets/models/README.md`](src/assets/models/README.md). Old bundles
+(YOLO11n, MobileCLIP2-B, Qwen3.5-0.8B) are retired and not fetched; existing
+copies can be parked under `models-optional/`.
 
-### Python runtime and modules
+### Runtime dependencies
 
 | Dependency | Why |
 | --- | --- |
 | `flet` 1.1.4 | UI, desktop/web/Android client |
-| `flet-audio` | speech playback and looping alert chimes |
-| `flet-audio-recorder` | microphone capture (PCM/WAV), permissions |
-| `flet-camera` | phone camera preview + JPEG stream (`FletCameraSource`) |
-| `onnxruntime` | CPU inference for YOLO, TTS, CLIP, Qwen and Silero VAD |
-| `sherpa-onnx` | Parakeet/zipformer ASR, isolated in a worker process |
-| `numpy` | frames, audio, embeddings, earcon synthesis |
-| `opencv-python-headless` | camera capture, resize, JPEG, drawing |
-| `tokenizers` | MobileCLIP and Qwen tokenizers |
+| `flet-audio`, `flet-audio-recorder`, `flet-camera` | speech, microphone, mobile camera |
+| `onnxruntime>=1.28,<2.0` | CPU inference for YOLO, TTS, CLIP, SmolVLM2, VAD, OCR helpers |
+| `sherpa-onnx>=2.0.1` | Parakeet/zipformer ASR, isolated in a worker process |
+| `numpy`, `opencv-python-headless` | frames, audio, geometry, preprocessing |
+| `tokenizers` | MobileCLIP2-S2 and SmolVLM2 tokenizers |
+| `rapidocr>=3.10` | PP-OCRv6-small pre/post-processing (weights are bundled) |
 | `platformdirs` | per-user settings path |
-| `pytest`, `pytest-asyncio` | tests (no camera/audio needed) |
-| `flet-cli`, `flet-desktop`, `flet-web` | `flet run` / `flet build` helpers |
-| `pyarrow`, `ffmpeg` | optional ASR benchmark only |
-| `sounddevice` | dev-only microphone fallback for `tools/test_wake.py` |
+| `pytest`, `pytest-asyncio` | unit tests (no camera/audio device required) |
 
-Project layout:
+### Project layout
 
 ```
 src/domain/      pure Python: types, distance bands, HazardMonitor, scene text,
                  intent rules, Settings, lexicon, conversation memory,
-                 sign/place reasoning, ASR repair, harness schema
-src/adapters/    I/O and models: capture (OpenCV), detection (YOLO + tracker
-                 + sign shapes), speech (Paradee, g2p, VAD, ASR, microphone),
-                 models (VLM, CLIP)
-src/app/         Assistant: perception loop, alert policy, intents, search,
-                 model harness (sign/place plan -> evidence -> answer)
-src/ui/          Flet UI: AppBar, preview, panels, settings dialog, FletSpeaker
-tools/           model fetch, packaging, ASR benchmark, wake probe, APK patch
-tests/           438 unit tests; model tests skip if their assets are absent
+                 sign/place reasoning, OCR parsing, ASR repair, harness schema
+src/adapters/    I/O and models: capture (OpenCV/flet-camera), detection (YOLO26n
+                 + tracker + sign shapes), speech (Parakeet, VAD, Paradee, g2p,
+                 earcons), models (SmolVLM2, MobileCLIP2-S2, gallery),
+                 ocr (PP-OCRv6-small), depth, segmentation, traffic_light, pose
+src/app/         Assistant orchestration + ModelHarness (sign/place plan ->
+                 OCR -> evidence -> answer)
+src/ui/          Flet UI: AppBar, preview, panels, settings, FletSpeaker
+tools/           fetch_models, package_models, reference gallery, benchmarks,
+                 wake probe, APK shim patch, signal labelling, motion training
+tests/           unit tests; model tests skip when their assets are absent
 ```
 
-## 4. Download and install
+## 3. Install and run
 
 ### Requirements
 
-- Python **3.11+** (tested with 3.13.16; 3.14 also works with the current
-  `onnxruntime`/`sherpa-onnx` wheels).
-- A camera that OpenCV can open (built-in webcam, USB camera, or `/dev/video*`)
-  and a microphone/speaker.
-- **64-bit OS** for Raspberry Pi/SBC installs: there are no 32-bit
-  `onnxruntime`/`sherpa-onnx` wheels.
-- About **2 GB free disk** for the core app + models; **3.5 GB** with the
-  optional vision bundles.
+- Python **3.11+** (tested with 3.13 and 3.14).
+- A camera OpenCV can open, or `VISIONASSIST_SOURCE=demo` / a video path.
+- Microphone/speaker; 64-bit OS; about 1 GB free disk for core, 2 GB with
+  `--vision`.
+- `cmake` is not installed on the development machine, so there are no Flutter
+  integration tests; all tests are pure-Python.
 
-### 1. Clone and install
+### 1. Install
 
 ```bash
 git clone https://github.com/Plumpplump/vision-assistant.git
 cd vision-assistant
-
 python3 -m venv .venv
-source .venv/bin/activate           # Windows: .venv\Scripts\activate
+source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -e .
 pip install flet-cli flet-desktop flet-web
 ```
 
-Linux (Debian/Ubuntu/Raspberry Pi OS) may also need the Flet audio runtime:
+Linux may also need `libmpv2` and GStreamer runtime packages for Flet audio.
+Keep **only** `opencv-python-headless` installed (do not also install
+`opencv-python`; both own `cv2` and can break preprocessing).
+
+### 2. Download models (one-time)
 
 ```bash
-sudo apt update
-sudo apt install -y python3-venv libmpv2 libgstreamer1.0-0 \
-    gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-```
-
-### 2. Download the AI models
-
-```bash
-python tools/fetch_models.py             # core: YOLO, MoveNet, VAD, Parakeet, Paradee, g2p (~178 MB)
-python tools/fetch_models.py --vision    # optional: MobileCLIP2-B + Qwen (~1.3 GB more)
+python tools/fetch_models.py             # core: YOLO26n, pose, speech, PP-OCRv6-small,
+                                         # depth, SegFormer, traffic light (~250 MB)
+python tools/fetch_models.py --vision    # optional: MobileCLIP2-S2 + SmolVLM2-500M (~660 MB more)
 python tools/fetch_models.py --partials  # optional: streaming zipformer (~73 MB)
-python tools/fetch_models.py --verify    # load YOLO/TTS and transcribe one sentence
+python tools/fetch_models.py --verify    # load and exercise each model once
 ```
 
-The script uses the sibling projects if they exist, otherwise downloads the
-canonical Hugging Face / misaki sources. It is safe to re-run; files with the
-wrong size are refreshed. To keep a small install (especially on a Pi), use
-only the core command.
-
-This is the **only** network-dependent step apart from the initial package
-install. Once `src/assets/models/` is populated you can disconnect the machine
-and run the app offline. To prepare an offline install elsewhere, copy both the
-prepared `.venv` (or wheelhouse) and `src/assets/models/` to the target, or
-build an APK/desktop package on a connected machine first.
+Paradee/g2p are copied from sibling projects when present and otherwise
+downloaded from their public sources. All other models come from canonical
+Hugging Face / ModelScope URLs. The script is safe to re-run and checks exact
+byte sizes. After this step the app runs with the network disconnected.
 
 ### 3. Run
 
 ```bash
-flet run                         # desktop window, hot reload
-flet run --web                   # browser UI only; no ONNX in Pyodide
-VISIONASSIST_SOURCE=demo flet run    # synthetic camera feed (no webcam)
-VISIONASSIST_SOURCE=/path/clip.mp4 flet run   # replay a video file
+flet run                              # desktop window (use ./run.sh on macOS 27)
+./run.sh                              # macOS: Skia renderer, avoids Impeller crash
+VISIONASSIST_SOURCE=demo ./run.sh     # synthetic camera feed (no webcam)
+VISIONASSIST_SOURCE=/path/clip.mp4 ./run.sh
+flet run --web                        # browser UI only; Pyodide has no onnxruntime
 ```
 
-The first run loads the voice (about a second) and Parakeet; the VLM is loaded
-lazily on the first “describe it” or free-form question.
+The first run loads TTS → speaks the greeting → loads ASR (the VLM loads
+lazily on the first VLM question; OCR loads lazily on the first text read).
+If no camera is available use `demo`.
 
-### Quick checks
+### 4. Tests
 
 ```bash
-python -m pytest -q              # 635 tests; camera/audio device not required
-python -m pip install rapidocr onnxruntime   # optional floor-sign OCR
-python -m pip uninstall -y opencv-python     # keep opencv-python-headless
-python tools/test_wake.py --say "hey vision"   # acoustic wake diagnostic
-python tools/audition_alerts.py  # render every alert sound to WAV
-python tools/label_signals.py --auto   # propose traffic-signal crops for review
-python tools/label_signals.py --split  # train/val folders from the manifest
-python tools/train_vertical_motion.py --data data/vertical_motion  # dev only, needs torch
+python -m pytest -q                   # 879 tests
+python tools/test_wake.py --say "hey vision"
+python tools/audition_alerts.py       # render alert earcons to WAV
 ```
 
-Navigation, duplicate-place choice, turn cues and the floor/lift policy are in
-`docs/navigation.md`; the TinyHAR motion model and PP-OCR floor-sign reader are
-in `docs/motion-and-ocr.md`. Traffic-signal data, the eight-class schema and the
-"never say safe to cross" policy are in `docs/traffic-signals.md`; the reviewed
-boxes are in `sample_photos/traffic_signs/manifest.csv`.
+Tests that need a model asset auto-skip when the bundle is missing. The
+recommended check after a model swap is:
 
-Try these while the app is running:
+```bash
+python -m pytest -q tests/test_clip.py tests/test_gallery.py tests/test_yolo.py \
+  tests/test_vlm.py tests/test_reading.py tests/test_harness.py
+python tools/fetch_models.py --vision --verify
+```
 
-- “Take me to Central”
-- “I want to go to 7-Eleven”
-- “How do I get to IFC?”
-- “Yes” / “the one on Wellington Street”
-- “How far?” / “Repeat” / “Stop”
-- “What city is this?” / “Describe the skyline”
-- “Is this a bus stop?” (a lamp reference check runs first)
-- “Is this a road?” / “Is this a promenade?”
+## 4. Using it
 
-The route graph is an **OpenStreetMap Central extract** (© OpenStreetMap
-contributors, ODbL 1.0), bundled for offline use. It is a snapshot, not a live
-router: closures, lift outages and private access are unknown.
+- **Just ask** (after enabling listening with **“wake up on”**, or via Talk /
+  typing): “What is in front of me?”, “Is there a cup?”, “What is this?”,
+  “Tell me about the sofa”, “What’s behind the person?”, “Read this label”,
+  “What does this mail say?”, “When does this expire?”, “What number is this
+  bus?”, “What does the sign say?”, “Is this a bus stop?”, “Where is exit B?”,
+  “What colour is the cup?”, “Is the stove off?”, “Are the blinds open?”,
+  “Is this a one-way street?”, “Is the walk signal on?”, “Take me to Central”.
+  Toggle with “alarm on/off” and “wake up on/off”.
+- **Hey Vision** opens the command window in noisy rooms; after every answer a
+  6 s follow-up window accepts “describe it”, “what colour is it”, “repeat”,
+  etc. without the wake phrase.
+- **Talk** / **shake** / **typed box** are always available.
+- **Find**: “I’m looking for my keys” starts a 12-second panning search; it
+  announces position and distance when it sees a stable match.
+- **Read text**: hold the label, sign or screen steady and close enough to fill
+  a third of the view; if OCR returns nothing, move closer or steady the camera.
+- **Settings**: gear icon; text size, high contrast, alert volumes, distances,
+  calibration, voice, microphone/VAD sensitivity, nearby-voice gate, model
+  backend, CLIP threshold and description detail.
 
-City/skyline questions use the local HK reference gallery, Ocean Promenade
-photos are checked against the road references, and bus-stop answers are
-checked against the Lamps references before the app says “Yes, bus stop”.
-See `docs/cityscape-and-references.md`.
+### Distance and calibration
 
-## 5. Platform support
+Defaults: warn ≤ **1.0 m**, close ≤ **0.6 m**, camera 1.1 m high, 20° down,
+65° HFOV, surface height 0.75 m (laptop demo). If distances read ~2× too far,
+place an object at a tape-measured distance and use **Settings → Distance
+scale → Calibrate**; for a floor-facing wearable use the “Wearable” preset and
+leave scale at 1.0. Objects clipped by the frame bottom or filling ≥75 % of
+the frame height are reported as “very close”.
 
-The code is portable Python + ONNX Runtime + Flet. The macOS laptop demo is the
-configuration used during development; the same source runs on the other
-platforms below.
+## 5. Platforms and packaging
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| **macOS 12+** (Apple Silicon/Intel) | ✅ tested | `flet run`; uses a WAV-file microphone path because Flet’s macOS streaming PCM returns silence |
-| **Windows 10/11 (x64)** | ✅ supported | same install; OpenCV camera, Flet audio |
-| **Linux x86_64** (Debian/Ubuntu/Fedora/Arch) | ✅ supported | install the Flet audio runtime packages above |
-| **Raspberry Pi 4/5, 64-bit** | ⚠️ experimental | use the Linux desktop path and the **core** model profile; Pi 4 is CPU-only and slower, Pi 5/8 GB can try `--vision` |
-| **Other arm64 SBCs** (Orange Pi 5, Radxa Rock 5, Jetson Orin in CPU mode) | ⚠️ experimental | 64-bit OS, aarch64 wheels, V4L2 camera; same core profile |
-| **Android 7+ (API 24)** | ⚠️ APK installable | UI/audio work; `FletCameraSource` uses `flet-camera` for the phone camera. Test the APK on a real device; the subprocess ASR worker still needs an Android packaging strategy. |
-| **Web** | ⚠️ UI only | `flet run --web` / `flet build web`; Pyodide has no `onnxruntime`, so no models |
-| **iOS** | not currently packaged | would need an iOS build and a camera source |
+| macOS 12+ | ✅ tested | `./run.sh`; WAV-file mic path (macOS streaming PCM returns silence) |
+| Windows / Linux x86_64 | ✅ supported | OpenCV camera; Linux needs Flet audio runtime packages |
+| Raspberry Pi 4/5 64-bit | ⚠️ experimental | use the core profile; SBC performance is CPU-bound |
+| Android 7+ (API 24) | ⚠️ APK installable | flet-camera preview; ASR subprocess worker still needs an Android packaging strategy |
+| Web | ⚠️ UI only | Pyodide has no onnxruntime; models excluded |
+| iOS | not packaged | needs an iOS build and camera source |
 
-Shake-to-talk is a mobile/web-only Flet service. On macOS, Windows and Linux the
-app skips it at startup (creating `ft.ShakeDetector` on desktop raises
-`FletUnsupportedPlatformException`); Talk, typed commands and hands-free wake
-remain available.
-
-### Raspberry Pi / single-board computer instructions
-
-Use a **64-bit** Raspberry Pi OS (Bookworm) or Ubuntu 22.04/24.04 arm64 image,
-then:
-
-```bash
-uname -m                    # must print aarch64
-python3 --version           # 3.11+
-sudo apt update
-sudo apt install -y python3-venv libmpv2 libgstreamer1.0-0 \
-    gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-pip install flet-cli flet-desktop
-python tools/fetch_models.py       # core profile
-flet run
-```
-
-Guidance:
-
-- **4 GB RAM**: core models only; keep the camera preview at 640 px and expect
-  lower detection FPS than a laptop.
-- **8 GB RAM (Pi 5 recommended)**: you can try `fetch_models.py --vision`;
-  Qwen descriptions will be several times slower than on a laptop CPU.
-- For a headless/kiosk build, use `flet build linux -v`; for the quickest path,
-  `flet run` uses Flet’s prebuilt Linux arm64 client.
-- If no camera is available, use `VISIONASSIST_SOURCE=demo`.
-- On Linux, if the microphone is silent, try `VISIONASSIST_MIC_MODE=file` or
-  `VISIONASSIST_MIC_MODE=stream` and check the `[asr]`/`[wake]` logs.
-- Install once while connected, then the Pi can run fully offline; the models
-  and the Flet Linux client are cached locally.
-
-### Android
-
-```bash
-python tools/package_models.py --profile apk    # 178 MB core assets
-flet build apk -v
-python tools/patch_android_apk.py               # sherpa-onnx libc++ shim
-adb install -r build/flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release-patched.apk
-python tools/package_models.py --profile full   # restore Qwen/CLIP locally
-```
-
-The APK declares `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` and `CAMERA`.
-`FletCameraSource` uses the `flet-camera` extension on Android; OpenCV is only
-used on desktop. The ASR worker (`sherpa_worker.py`) currently launches via
-`sys.executable`, which works for `flet run` and `python src/main.py`; a
-packaged APK needs a separate worker strategy before Android speech is
-supported.
-
-## 6. Using it
-
-- **Just ask** — “What is in front of me?” works without a wake phrase in the
-  default hands-free mode. “Hey Vision, what is in front of me?” also works.
-  If the alert chime is playing it ducks to 12 % as soon as speech is detected.
-- **Talk** — tap, speak, pause: VAD ends the recording about 0.9 s after you
-  stop. On a phone, **shake** to talk.
-- **Follow-ups** — after an answer, commands such as “describe it” or “where is
-  it” are accepted for 6 seconds without the wake phrase.
-- **Find** — “I’m looking for my keys” starts a 12-second search; pan the camera
-  slowly and it announces left/centre/right when it finds a stable match.
-- **Motion and actions** — “Is that car moving?”, “Is it coming toward me?” and
-  “What is that person doing?” are answered from track history and MoveNet
-  pose. If the pose model is missing or the keypoints are weak, the app says it
-  cannot tell instead of guessing. Automatic vehicle-approach cues are the
-  “Vehicle approaching warnings” switch under path alerts; they require path
-  alerts to be on and never replace the user’s own judgement.
-- **Stop / mute / help** — these control commands need the wake phrase or a
-  follow-up window, so background speech cannot mute the alerts. The Stop
-  button and shake always work.
-- **Settings** — gear icon; changes apply live and persist.
-
-### Distance and calibration (important)
-
-The default warning is **1.0 m** and the close warning is **0.6 m**. The object
-must also be in the middle third of the view.
-
-If the app warns at roughly **2 m**, the warning threshold is not 2 m; the
-distance estimate is under-reporting. Fix it in **Settings → Distance scale**:
-
-1. Put an object at a tape-measured distance (for example 1.0 m).
-2. Read **Current estimate** in the dialog.
-3. Type the real distance and press **Calibrate**.
-
-The status line shows `warn ≤1.0 m` and `dist ×…` so you can confirm the active
-settings. The “Laptop on a desk” preset uses a 1.1 m camera and a 0.75 m desk
-surface; a floor-facing wearable should use the “Wearable” preset (1.0 m
-camera, floor geometry) and leave the scale at 1.0.
-
-**Very close objects.** When someone sits 40 cm away their feet fall below the
-frame and geometry saturates near 1 m. A box filling ≥75 % of the frame height,
-or a large box whose bottom is in the lowest ~1.5 % of the frame, is reported as
-“very close” instead.
-
-## 7. Wake word, microphone and privacy
-
-The default mode is **hands-free**: a recognised scene command is answered
-without a wake phrase. A loudness/room-noise proximity gate ignores voices that
-are clearly farther away; the reference is learned from the first Talk press or
-accepted hands-free command and can be redone in Settings. “Hey Vision” is
-always accepted and is detected by transcribing VAD-segmented utterances
-locally and matching the phrase (with tolerance for “visions”, “vison”, “day
-vision”, and clipped forms such as “hey shin”). Nothing is sent to a server or
-written to disk; the always-on loop can be disabled in Settings. The planned
-acoustic wake-word model is described in
-[`docs/wake-word.md`](docs/wake-word.md).
-
-The microphone path is:
-
-```
-Assistant.listen() -> FletAudioRecorderMicrophone -> Silero VAD trim -> Parakeet
-```
-
-On macOS, `flet-audio-recorder`’s streaming PCM path returns silent buffers, so
-the adapter records a WAV file and feeds its growing data chunk to the VAD.
-`VISIONASSIST_MIC_MODE=file|stream` overrides the choice for debugging. The
-wake loop keeps a long capture window open (VAD ends the utterance), avoiding
-gaps that could swallow “Hey Vision”. A 90 Hz high-pass removes laptop fan
-rumble, VAD keeps 300 ms of context around speech, and each utterance is
-peak-normalised before Parakeet; these three changes stop the common “clear
-speech, nonsense transcript” failure.
-
-Every recording logs one line such as:
-
-```
-[asr] recorded 3.10s (rms 0.040, peak 0.25), speech 1.29s
-[asr] voice -26 dB, room -38 dB, nearby, ~0.7 m
-[asr] parakeet-110m 0.11s -> 'What is in front of me?'
-```
-
-- `rms` below ~0.005 means the microphone is silent: check OS input level and
-  permission.
-- `speech 0.00s` means VAD heard no speech.
-- `[wake] heard '…' (…, voice -26 dB, room -38 dB, nearby, ~0.7 m)` shows the
-  transcript plus the proximity measurement. `ignored: voice
-  farther/quieter than the gate` means the nearby-voice gate rejected a bare
-  hands-free command; the wake phrase or Talk still works.
-- `ignored: not a command or wake phrase` means the transcript was background
-  chatter.
-
-## 8. Tests, packaging and sizes
-
-```bash
-python -m pytest                 # 438 tests
-```
-
-`test_yolo.py`, `test_paradee.py`, `test_asr.py`, `test_clip.py` and
-`test_qwen.py` auto-skip when their model assets are missing.
-`tests/test_asr.py` also exercises VAD trimming and Parakeet on
-Paradee-synthesised speech. There is no Flutter integration test because
-`cmake` is not installed on the development machine.
-
-Packaging profiles (Flet copies everything under `src/assets` into the app):
+Packaging profiles (`tools/package_models.py`; `src/assets/models` is what
+Flet copies):
 
 | Profile | Assets | Contents |
 | --- | ---: | --- |
-| `apk` | 178 MB | YOLO, MoveNet, Paradee + g2p, Silero, Parakeet |
-| `apk-vision` | 907 MB | adds Qwen VLM |
-| `apk-full` | 1.5 GB | adds MobileCLIP2-B and Qwen |
-| `full` | 1.5 GB | restores optional bundles for local work |
+| `apk` | ~250 MB | YOLO26n, MoveNet, Paradee+g2p, Silero, Parakeet, PP-OCRv6-small, depth, SegFormer, traffic light |
+| `apk-vision` | ~739 MB | + SmolVLM2-500M |
+| `apk-full` | ~939 MB | + MobileCLIP2-S2 |
+| `full` | — | restores everything for local work |
 
 ```bash
 python tools/package_models.py --profile apk
 flet build apk -v
-python tools/patch_android_apk.py
+python tools/patch_android_apk.py     # sherpa-onnx libc++ shim
 python tools/package_models.py --profile full
 ```
 
-The web build excludes `assets/models` because the browser runtime has no
-ONNX Runtime.
+Android permissions: `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `CAMERA`.
+`flet-audio-recorder` records WAV on macOS and streaming PCM elsewhere;
+`VISIONASSIST_MIC_MODE=file|stream` overrides for debugging. The ASR worker is
+isolated in a separate process because sherpa-onnx bundles its own ONNX
+Runtime; do not import `sherpa_onnx` in the main process.
 
-## 9. Credits
+## 6. Wake word, microphone and privacy
 
-- **YOLO11n** — Ultralytics, AGPL-3.0.
-- **MobileCLIP2-B** — Apple, `apple-amlr` research licence; review before
-  distribution.
+Always-on listening is **off by default** (`wake_enabled = False`), and path
+alerts are off by default (`alerts_enabled = False`). Enable listening with
+Settings → “Wake up (always listen for speech)”, or by saying/typing **“wake
+up on”** / **“turn on wake up”** (via Talk or typed box while listening is
+off). Disable with **“wake up off”**; ask **“is wake up on/off?”** for a
+yes/no answer. Alarm toggles work the same way: **“alarm on”**, **“turn on
+alarm”**, **“alarm off”**, **“turn off alarm”**, and **“is alarm on/off?”**.
+
+When wake listening is on, recognised scene/read/reason commands are answered
+hands-free without a wake phrase; a nearby-voice gate (inverse-square loudness
+estimate, default within 1.5 m and ≥6 dB above room noise) rejects far voices.
+This is a proximity proxy, not speaker recognition. “Hey Vision” is always
+accepted and is matched on locally transcribed VAD utterances with tolerance
+for mangled forms; nothing is uploaded or written to disk. Talk, shake-to-talk
+and typed commands always work even when listening is off. An acoustic
+openWakeWord model remains planned (`docs/wake-word.md`); do not claim acoustic
+KWS until it passes those tests.
+
+The microphone path is:
+`Assistant.listen() → FletAudioRecorderMicrophone → Silero VAD trim → Parakeet`.
+Logs print `[asr]` lines with rms/peak/speech length and voice-gate dB so a
+silent mic can be distinguished from “VAD found no speech” from ASR errors.
+`rms` below ~0.005 usually means the microphone is muted or permission denied.
+
+## 7. Documented limits
+
+- **Not a primary aid**; never rely on it for safety-critical decisions. The
+  traffic-light answer reports what the lamp looks like and asks the user to
+  check traffic themselves; it never says “safe to cross”.
+- The bundled OSM Central graph is a snapshot, not live routing (no closures,
+  lift outages or private access). There is no GPS fix yet.
+- OCR and the VLM can misread text/labels; reading answers say “I read…” or
+  ask to check dates/locks/appliances when uncertain.
+- The web build has no ONNX runtime; Android subprocess ASR needs a packaging
+  strategy before phone speech is supported.
+- More design notes: `docs/navigation.md`, `docs/motion-and-ocr.md`,
+  `docs/cityscape-and-references.md`, `docs/traffic-signals.md`,
+  `docs/wake-word.md`, `docs/asr-benchmark.md`.
+
+## 8. Credits and licences
+
+- **YOLO26n** — Ultralytics, AGPL-3.0 (ONNX export by onnx-community).
+- **MobileCLIP2-S2** — Apple, `apple-amlr` research licence; review before
+  distribution (ONNX export by AX1Y2JP).
+- **SmolVLM2-500M-Video-Instruct** — Hugging Face, Apache-2.0.
+- **PP-OCRv6-small** — PaddlePaddle / RapidAI RapidOCR, Apache-2.0.
+- **Depth Anything V2 Small** — Apache-2.0 (onnx-community export).
+- **SegFormer-B0 ADE20K** — NVIDIA, see upstream licence.
+- **Autoware traffic light classifier** — Apache-2.0.
 - **Paradee-8M v1.3** — Apache-2.0; English G2P data from
-  [`hexgrad/misaki`](https://github.com/hexgrad/misaki).
+  [`hexgrad/misaki`](https://github.com/hexgrad/misaki) (Apache-2.0).
 - **Parakeet TDT 110M** — NVIDIA, **CC-BY-4.0**; attribution is required in
-  shipped builds. sherpa-onnx export by the k2-fsa team.
+  shipped builds. sherpa-onnx export by k2-fsa.
 - **Streaming zipformer** (optional) — Apache-2.0, k2-fsa / icefall.
 - **Silero VAD** — MIT.
-- **Qwen3.5-0.8B** — Apache-2.0.
 - **OpenStreetMap** — © OpenStreetMap contributors, **ODbL 1.0**;
-  `src/assets/navigation/hk_central.json` is a derived database. Keep the
-  attribution if you redistribute it.
-- **RapidOCR / PP-OCR** (optional) — Apache-2.0.
-- **City/lamp/bus reference photos** — user-provided in `sample_photos/`;
-  verify their licences before redistributing the derived embeddings in
-  `src/assets/vision/`.
+  `src/assets/navigation/hk_central.json` is a derived database.
+- **Reference-gallery photos** — user-provided in `sample_photos/`; verify
+  licences before redistributing the derived embeddings in `src/assets/vision/`.
 - Built with [Flet](https://flet.dev), [ONNX Runtime](https://onnxruntime.ai)
   and [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
 

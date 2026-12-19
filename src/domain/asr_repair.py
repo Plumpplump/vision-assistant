@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .hotwords import repair_hotwords
 from .lexicon import PLACE_CUES, canonical_object, object_words
 
 WORD = re.compile(r"[A-Za-z']+")
@@ -180,31 +181,39 @@ def repair_transcript(text: str, enabled: bool = True) -> RepairResult:
         return RepairResult(original)
 
     tokens = [token.lower() for token in WORD.findall(original)]
-    if not _has_place_cue(tokens) and not _looks_like_this_question(tokens):
-        return RepairResult(original)
-
     corrections: list[Correction] = []
     repaired = original
 
-    for variant in _MULTIWORD:
-        pattern = re.compile(rf"\b{re.escape(variant)}\b", re.IGNORECASE)
+    if _has_place_cue(tokens) or _looks_like_this_question(tokens):
+        for variant in _MULTIWORD:
+            pattern = re.compile(rf"\b{re.escape(variant)}\b", re.IGNORECASE)
 
-        def _replace(match: re.Match[str], target: str = _VARIANTS[variant]) -> str:
-            corrections.append(Correction(match.group(0), target))
-            return target
+            def _replace(match: re.Match[str], target: str = _VARIANTS[variant]) -> str:
+                corrections.append(Correction(match.group(0), target))
+                return target
 
-        repaired = pattern.sub(_replace, repaired)
+            repaired = pattern.sub(_replace, repaired)
 
-    def _replace_token(match: re.Match[str]) -> str:
-        heard = match.group(0)
-        fixed = _correct_token(heard)
-        if fixed is None:
-            return heard
-        corrections.append(Correction(heard, fixed))
-        return _match_case(heard, fixed)
+        def _replace_token(match: re.Match[str]) -> str:
+            heard = match.group(0)
+            fixed = _correct_token(heard)
+            if fixed is None:
+                return heard
+            corrections.append(Correction(heard, fixed))
+            return _match_case(heard, fixed)
 
-    repaired = WORD.sub(_replace_token, repaired)
-    return RepairResult(" ".join(repaired.split()), tuple(corrections))
+        repaired = WORD.sub(_replace_token, repaired)
+        repaired = " ".join(repaired.split())
+
+    # Then repair hotwords/commands: noisy ASR often wraps a known command in
+    # extra words ("What is hearing is nine of them. What's behind me?") or
+    # misspells a domain word by one edit ("behine" -> "behind").
+    hot = repair_hotwords(repaired)
+    if hot.changed and hot.text != repaired:
+        for heard, fixed in hot.fixes:
+            corrections.append(Correction(heard, fixed, "hotword repair"))
+        repaired = hot.text
+    return RepairResult(repaired, tuple(corrections))
 
 
 def _has_place_cue(tokens: list[str]) -> bool:

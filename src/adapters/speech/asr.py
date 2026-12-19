@@ -6,7 +6,7 @@ Parakeet TDT 110M is the default: on the 73-clip LibriSpeech dummy benchmark it
 scored 4.6 % WER at RTF 0.055, vs 9.2 % / 0.129 for the streaming zipformer
 (``docs/asr-benchmark.md``). Both backends run in a **separate process** because
 sherpa-onnx bundles its own ONNX Runtime; loading it next to the Python
-``onnxruntime`` package used by YOLO/TTS/CLIP/Qwen corrupts those models and can
+``onnxruntime`` package used by YOLO/TTS/CLIP/VLM corrupts those models and can
 crash the process. The worker protocol lives in ``sherpa_worker.py``.
 """
 

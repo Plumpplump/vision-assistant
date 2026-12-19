@@ -1,6 +1,6 @@
 # Author: David Li, SISHK
 
-"""Floor-label parsing and the optional OCR adapter."""
+"""Floor-label parsing and the bundled PP-OCRv6-small adapter."""
 
 import pytest
 

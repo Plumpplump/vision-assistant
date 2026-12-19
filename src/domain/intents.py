@@ -33,6 +33,16 @@ class Intent(str, Enum):
     LIGHT = "light"          # "is the pedestrian light green?"
     GROUND = "ground"        # "is there a step ahead?" / "is the ground flat?"
     FLOOR = "floor"          # "what floor am I on?" / "read the floor sign"
+    READ = "read"            # OCR-first: labels, dates, mail, menus, screens
+    REASON = "reason"        # VLM reasoning: colour/state/what-is-on/stain
+    ALARM = "alarm"          # "alarm on/off", "turn on alarm"
+    WAKE = "wake"            # "wake up on/off", "turn on wake up"
+    ALARM_STATUS = "alarm_status"  # "is alarm on/off?" -> yes/no
+    WAKE_STATUS = "wake_status"    # "is wakeup on/off?" -> yes/no
+    COUNT = "count"          # "how many people/cups are there?"
+    TIME = "time"            # "what time is it?"
+    BRIGHTNESS = "brightness"  # "is it bright/dark/dim here?"
+    CROWD = "crowd"          # "is it crowded here?"
     STOP = "stop"            # stop talking / stop searching
     MUTE = "mute"            # silence the alerts
     HELP = "help"
@@ -107,6 +117,16 @@ FIND_PREFIXES = (
 # "is that car moving" is treated as a request to locate an object called
 # "car moving".
 MOTION_PHRASES = (
+    "are there any cars coming",
+    "are any cars coming",
+    "is there a car coming",
+    "is a car coming",
+    "any cars coming",
+    "is there a bus coming",
+    "is a bus coming",
+    "is traffic coming",
+    "is a vehicle coming",
+    "is something approaching",
     "is that car moving",
     "is the car moving",
     "is that car coming",
@@ -134,15 +154,27 @@ MOTION_PHRASES = (
 
 ACTIVITY_PHRASES = (
     "what is that person doing",
+    "what's that person doing",
     "what is the person doing",
+    "what's the person doing",
     "what is he doing",
+    "what's he doing",
     "what is she doing",
+    "what's she doing",
     "what are they doing",
+    "what is it doing",
+    "what's it doing",
+    "what is that doing",
+    "what's that doing",
     "what is that man doing",
+    "what's that man doing",
     "what is that woman doing",
+    "what's that woman doing",
     "what is that child doing",
     "what is the man doing",
+    "what's the man doing",
     "what is the woman doing",
+    "what's the woman doing",
     "is that person walking",
     "is the person walking",
     "is that person standing",
@@ -164,7 +196,9 @@ ACTIVITY_PHRASES = (
 
 MOTION_TARGETS = (
     ("car", "car"),
+    ("cars", "car"),
     ("bus", "bus"),
+    ("buses", "bus"),
     ("truck", "truck"),
     ("bicycle", "bicycle"),
     ("bike", "bicycle"),
@@ -216,6 +250,16 @@ SCENE_PHRASES = (
     "what's in my way",
     "anything ahead of me",
     "anything ahead",
+    "is the sidewalk blocked",
+    "is the pavement blocked",
+    "is the walkway blocked",
+    "is the path blocked",
+    "what is blocking the sidewalk",
+    "what's blocking the sidewalk",
+    "what is blocking the pavement",
+    "what's blocking the pavement",
+    "what is blocking the walkway",
+    "what's blocking the walkway",
     "around me",
     "ahead of me",
     "near me",
@@ -235,8 +279,28 @@ SCENE_PHRASES = (
 
 DESCRIBE_PREFIXES = (
     "describe",
+    "can you describe",
+    "could you describe",
+    "would you describe",
+    "will you describe",
+    "please describe",
+    "describe to me",
+    "give me a description of",
+    "give me the description of",
+    "can you give me a description of",
+    "could you give me a description of",
     "tell me about",
     "tell me more about",
+    "tell me something about",
+    "can you tell me about",
+    "could you tell me about",
+    "would you tell me about",
+    "please tell me about",
+    "what can you tell me about",
+    "what can you say about",
+    "how would you describe",
+    "how could you describe",
+    "how can you describe",
     "what does it look like",
     "what does the",
     "what is this",
@@ -268,6 +332,9 @@ SIGN_READ_PHRASES = (
     "read this sign",
     "look at the sign",
     "look at this sign",
+    "what does that sign say",
+    "what does that sign read",
+    "read that sign",
     "read this",
     "read it",
     "what does the board say",
@@ -771,9 +838,19 @@ LIGHT_PHRASES = (
     "should i cross",
     "when can i cross",
     "may i cross",
+    "is the walk signal on",
+    "is the walk signal green",
+    "is the walk sign on",
+    "does the walk signal say walk",
+    "walk signal",
 )
 
 GROUND_PHRASES = (
+    "are there stairs",
+    "is there a stairway",
+    "is there a staircase",
+    "any stairs ahead",
+    "stairs ahead",
     "is there a step",
     "are there steps",
     "is there a step ahead",
@@ -791,12 +868,407 @@ GROUND_PHRASES = (
     "is the floor flat",
     "is the path flat",
     "is the path clear",
+    "is this path clear",
+    "is my path clear",
+    "is the road clear",
+    "is this road clear",
+    "is the way clear",
+    "is this way clear",
     "is there a slope",
     "is there a ramp",
     "is there a step down",
     "is there a step up",
     "what is the ground like",
     "describe the ground",
+)
+
+# ---------------------------------------------------------- reading & reasoning
+# OCR-first questions. These cover product labels, dates, prices, mail, menus,
+# bus route plates, address plates and appliance/screen text. The assistant
+# runs PP-OCRv6-small first and only falls back to the VLM when no text was
+# found. Explicit sign questions stay Intent.SIGN (and use the same OCR inside
+# the sign harness).
+READ_NOUNS = frozenset(
+    {
+        "label",
+        "labels",
+        "panel",
+        "panels",
+        "cover",
+        "covers",
+        "map",
+        "maps",
+        "package",
+        "packet",
+        "packaging",
+        "box",
+        "can",
+        "bottle",
+        "jar",
+        "carton",
+        "tin",
+        "container",
+        "product",
+        "ingredients",
+        "nutrition",
+        "expiry",
+        "expiration",
+        "date",
+        "mail",
+        "letter",
+        "bill",
+        "invoice",
+        "statement",
+        "document",
+        "receipt",
+        "menu",
+        "board",
+        "address",
+        "text",
+        "card",
+        "ticket",
+        "passport",
+        "form",
+        "notice",
+        "flyer",
+        "brochure",
+        "leaflet",
+        "poster",
+        "plate",
+        "screen",
+        "display",
+        "monitor",
+        "thermostat",
+        "oven",
+        "washing machine",
+        "dishwasher",
+        "cycle",
+        "error",
+        "message",
+        "price",
+        "cost",
+    }
+)
+
+READ_PATTERNS = (
+    # (category, phrases)
+    ("expiry", ("expire", "expiry", "expiration", "best before", "use by", "best by", "out of date")),
+    (
+        "receipt",
+        ("receipt", "how much is this", "how much does this cost", "what is this receipt"),
+    ),
+    ("price", ("how much", "what is the price", "what's the price", "price of", "cost of", "price tag")),
+    (
+        "instructions",
+        (
+            "cooking instructions",
+            "heating instructions",
+            "how do i cook",
+            "how to cook",
+            "how long do i microwave",
+            "microwave instructions",
+            "instructions on",
+        ),
+    ),
+    ("mail", ("mail", "letter", "bill", "invoice", "statement", "document")),
+    ("menu", ("menu", "menu board", "special board")),
+    ("address", ("address", "where does this live")),
+    (
+        "route",
+        (
+            "bus route",
+            "bus number",
+            "what number is this bus",
+            "which bus is this",
+            "what bus is this",
+            "route number",
+            "bus stop plate",
+            "does this train go to",
+            "does this bus go to",
+            "does this go to",
+            "where does this train go",
+            "where does this bus go",
+            "what train is this",
+            "which train is this",
+        ),
+    ),
+    (
+        "screen",
+        (
+            "what is wrong with the tv",
+            "what is wrong with the television",
+            "what is wrong with the screen",
+            "what is wrong with the computer",
+            "what is wrong with the monitor",
+            "what does the screen say",
+            "what does the display say",
+            "what does the monitor say",
+            "what does the thermostat say",
+            "what temperature is the thermostat",
+            "what temperature is the oven",
+            "what temperature is the display",
+            "what temperature does the",
+            "which cycle is the washing machine",
+            "which cycle is the dishwasher",
+            "what cycle is the washing machine",
+            "what cycle is the dishwasher",
+            "what does the error",
+            "what is the error",
+            "error message",
+            "pop up",
+            "popup",
+        ),
+    ),
+    (
+        "label",
+        (
+            "what is this can",
+            "what is this box",
+            "what is this bottle",
+            "what is this package",
+            "what is this product",
+            "what is in this can",
+            "what is in this box",
+            "what is in this bottle",
+        ),
+    ),
+)
+
+# Objects whose surface usually carries text. "What's on the cover?" and
+# "what is on the label?" are OCR-first questions, unlike "what's on the table?"
+# which asks the VLM about a scene. Sign questions stay in the sign harness.
+READABLE_SURFACES = frozenset(
+    {
+        "cover",
+        "covers",
+        "label",
+        "labels",
+        "panel",
+        "panels",
+        "package",
+        "packet",
+        "box",
+        "can",
+        "bottle",
+        "jar",
+        "carton",
+        "tin",
+        "container",
+        "card",
+        "letter",
+        "document",
+        "paper",
+        "menu",
+        "board",
+        "map",
+        "maps",
+    }
+)
+SCREEN_SURFACES = frozenset({"screen", "display", "monitor"})
+ON_SURFACE = re.compile(
+    r"^(?:what|which)(?:'s| is)\s+(?:written\s+|printed\s+|shown\s+)?on\s+"
+    r"(?:the\s+|this\s+|that\s+|a\s+|an\s+|my\s+|your\s+)?(.+)$"
+)
+
+REASON_PHRASES = (
+    "is this inside out",
+    "is it inside out",
+    "is this the front",
+    "is this the back",
+    "is this front",
+    "is this back",
+    "which side is the front",
+    "which side is the back",
+    "which side is front",
+    "which side is back",
+    "is there a stain",
+    "is there any stain",
+    "is there a stain on this",
+    "does this have a stain",
+    "does it have a stain",
+    "is it stained",
+    "is there a mark on",
+    "is the stove off",
+    "is the stove on",
+    "is the oven off",
+    "is the oven on",
+    "is the iron off",
+    "is the iron on",
+    "is the stove turned off",
+    "is the oven turned off",
+    "is the iron turned off",
+    "is the stove switched off",
+    "is the oven switched off",
+    "is the iron switched off",
+    "is the washing machine on",
+    "is the washing machine off",
+    "is the dishwasher on",
+    "is the door locked",
+    "is the window locked",
+    "are the doors locked",
+    "are the windows locked",
+    "is the door unlocked",
+    "is the window unlocked",
+    "is the door open",
+    "is the door closed",
+    "are the blinds open",
+    "are the blinds closed",
+    "are the curtains open",
+    "are the curtains closed",
+    "is the blind open",
+    "is the blind closed",
+    "is this a one way street",
+    "is this a one way road",
+    "is it a one way street",
+    "where is the crosswalk",
+    "where is the crossing",
+    "where is the curb cut",
+    "where is the kerb cut",
+    "where is the kerb",
+    "where is the curb",
+    "is there a crosswalk",
+    "is there a crossing",
+    "is there a curb cut",
+    "is there a kerb cut",
+    "is there an empty seat",
+    "is there a free seat",
+    "is there an available seat",
+    "is this seat empty",
+    "is this seat taken",
+    "where is an empty seat",
+    "why is the sidewalk blocked",
+    "why is the pavement blocked",
+    "why is the walkway blocked",
+    "why is the path blocked",
+    "is that a wet floor",
+    "is this a wet floor",
+    "is there a wet floor",
+    "is there a puddle",
+    "is this a puddle",
+    "is that a puddle",
+    "is there ice",
+    "is this ice",
+    "is there an ice patch",
+    "is it icy",
+    "is this store open",
+    "is the store open",
+    "is this shop open",
+    "is the shop open",
+    "is the restaurant open",
+    "is this store closed",
+    "is the store closed",
+    "is the shop closed",
+    "what is this like",
+    "what is it like",
+    "what is that like",
+    "what is something like",
+    "what is on the table",
+    "what is on the desk",
+    "what is on the shelf",
+    "what is on top",
+    "what is on this",
+    "what is on it",
+    "what is on that",
+    "what is inside",
+    "what is in the box",
+    "what is in this",
+    "did i drop something",
+    "did i drop anything",
+    "is there something on the floor",
+    "is there anything on the floor",
+    "what is on the floor",
+    "is that car waiting for me",
+    "is the car waiting for me",
+    "is that car waiting for me to cross",
+    "is the car waiting for me to cross",
+    "is that driver waving me across",
+    "is the floor clean",
+    "is this floor clean",
+    "is the floor dirty",
+    "are there any spills on the floor",
+    "are there spills on the floor",
+    "is there a spill on the floor",
+    "is there any spill on the floor",
+    "are there spills",
+    "is there water on the floor",
+    "is the floor wet",
+    "is the floor dry",
+)
+
+# Other short question families.
+TIME_PHRASES = (
+    "what time is it",
+    "what time is it now",
+    "what is the time",
+    "what's the time",
+    "whats the time",
+    "tell me the time",
+    "do you have the time",
+    "what is the current time",
+    "what's the current time",
+)
+
+BRIGHTNESS_PHRASES = (
+    "is it bright",
+    "is it dark",
+    "is it dim",
+    "is it too dark",
+    "is it too bright",
+    "is it dark here",
+    "is it dark in here",
+    "is it bright here",
+    "is it bright in here",
+    "is it dim here",
+    "is it dim in here",
+    "is it dark outside",
+    "is it bright outside",
+    "is the room dark",
+    "is the room bright",
+    "is the room dim",
+    "is this place dark",
+    "is this place bright",
+    "is the lighting good",
+    "is the light good",
+    "is it well lit",
+    "is it poorly lit",
+    "is there enough light",
+    "how bright is it",
+    "how dark is it",
+)
+
+CROWD_PHRASES = (
+    "is it crowded",
+    "is it crowded here",
+    "is it very crowded",
+    "is this place crowded",
+    "is this place busy",
+    "is this crowded",
+    "is this area crowded",
+    "is the place crowded",
+    "is it busy",
+    "is it busy here",
+    "is there a crowd",
+    "is there a crowd here",
+    "are there many people",
+    "are there many people here",
+    "are there a lot of people",
+    "is there a lot of people",
+    "how crowded is it",
+)
+
+HOW_MANY = re.compile(r"^how many\s+(.+)$")
+COUNT_TAILS = (
+    " are there",
+    " are here",
+    " do you see",
+    " can you see",
+    " are in front of me",
+    " are around me",
+    " are nearby",
+    " in front of me",
+)
+HOLDING_QUESTION = re.compile(
+    r"^(?:what|who)(?:'s| is| are)\s+(.+?)\s+holding$"
 )
 
 FLOOR_PHRASES = (
@@ -1152,6 +1624,349 @@ def _route_from_keywords(spoken: str) -> Request | None:
     return None
 
 
+def _parse_read(spoken: str) -> Request | None:
+    """OCR-first reading requests (labels, dates, mail, menus, screens)."""
+    if _contains(spoken, ROOM_PHRASES) is not None:
+        return None
+    words = set(spoken.split())
+    for category, phrases in READ_PATTERNS:
+        if _contains(spoken, phrases) is not None:
+            return Request(Intent.READ, target=category)
+
+    surface_match = ON_SURFACE.search(spoken)
+    if surface_match is not None:
+        rest_words = set(surface_match.group(1).split())
+        if rest_words & READABLE_SURFACES:
+            return Request(Intent.READ, target="label")
+        if rest_words & SCREEN_SURFACES:
+            return Request(Intent.READ, target="screen")
+
+    has_read_verb = spoken.startswith("read ") or any(
+        phrase in spoken
+        for phrase in (
+            "what does this",
+            "what does the",
+            "what does it",
+            "what is written",
+            "what's written",
+            "what is printed",
+            "what's printed",
+            "tell me what",
+            "what text",
+        )
+    )
+    read_noun = bool(words & READ_NOUNS) or any(
+        noun in spoken for noun in ("washing machine", "bus stop plate")
+    )
+    if has_read_verb and read_noun:
+        # Explicit sign requests that contain "board" still belong to the
+        # sign harness unless they name a reading object such as menu/label.
+        return Request(Intent.READ, target="label")
+    if spoken.startswith("read ") and not any(
+        word in words
+        for word in ("sign", "signs", "exit", "entrance", "station", "mtr", "bus")
+    ):
+        return Request(Intent.READ, target="label")
+    return None
+
+
+SPATIAL_QUESTION = re.compile(
+    r"^(?:what|who)(?:'s| is)\s+"
+    r"(?:"
+    r"behind|next to|beside|under|below|underneath|above|over|"
+    r"around|across from|to the left of|to the right of|"
+    r"on the left of|on the right of|in front of|near"
+    r")\b"
+)
+SPATIAL_EXCLUDE = re.compile(
+    r"^(?:what|who)(?:'s| is)\s+(?:in front of|around|near)\s+(?:me|us|you|here)\b"
+)
+
+
+LIKE_QUESTION_PATTERNS = (
+    # what's X look like / what is X look like (colloquial) — before "X like"
+    re.compile(r"^(?:what|how)(?:'s| is| are)\s+(.+?)\s+look like$"),
+    # what does X look like / what do X look like
+    re.compile(r"^what\s+(?:does|do)\s+(.+?)\s+look like$"),
+    # how does X look / how do X look (optional "like")
+    re.compile(r"^how\s+(?:does|do)\s+(.+?)\s+look(?: like)?$"),
+    # what is X like / what's X like / how is X like
+    re.compile(r"^(?:what|how)(?:'s| is| are)\s+(.+?)\s+like$"),
+    # how would/could/can you describe X
+    re.compile(
+        r"^how\s+(?:would|could|can|should|will)\s+you\s+describe\s+(.+)$"
+    ),
+    # tell me what X is like / tell me what X are like
+    re.compile(r"^tell me what\s+(.+?)\s+(?:is|are)\s+like$"),
+    # give me a description of X
+    re.compile(
+        r"^(?:(?:can|could|would|will)\s+you\s+)?give me "
+        r"(?:a|the)?\s*description of\s+(.+)$"
+    ),
+    # what can you say about X / tell me something about X
+    re.compile(r"^what\s+can\s+you\s+(?:say|tell me)\s+about\s+(.+)$"),
+    re.compile(r"^tell me something about\s+(.+)$"),
+    re.compile(r"^what\s+do\s+you\s+think\s+(?:of|about)\s+(.+)$"),
+)
+GENERIC_HOW_PATTERN = re.compile(
+    r"^(?:how's|how is|how are)\s+(.+)$"
+)
+GENERIC_HOW_EXCLUDE = frozenset(
+    {
+        "far",
+        "big",
+        "many",
+        "much",
+        "old",
+        "tall",
+        "wide",
+        "long",
+        "high",
+        "low",
+        "heavy",
+        "close",
+        "near",
+        "you",
+        "we",
+        "they",
+        "things",
+        "going",
+    }
+)
+PERSON_PRONOUNS = frozenset({"he", "him", "she", "her", "they", "them"})
+
+
+def _describe_request(fragment: str) -> Request:
+    fragment = _clean_target(fragment)
+    if not fragment:
+        return Request(Intent.DESCRIBE)
+    if fragment in PRONOUNS:
+        return Request(Intent.DESCRIBE, None, reference=fragment)
+    if fragment in PERSON_PRONOUNS or fragment in {
+        "person",
+        "man",
+        "woman",
+        "child",
+        "guy",
+        "lady",
+        "the person",
+        "that person",
+        "this person",
+    }:
+        return Request(Intent.DESCRIBE, "person")
+    if fragment in SCENE_TARGETS or fragment in {"something", "anything"}:
+        return Request(Intent.DESCRIBE)
+    return Request(Intent.DESCRIBE, fragment)
+
+
+def _parse_like(spoken: str) -> Request | None:
+    """Equivalent phrasings for 'describe X' / 'what is X like?'."""
+    for pattern in LIKE_QUESTION_PATTERNS:
+        match = pattern.match(spoken)
+        if match is None:
+            continue
+        return _describe_request(match.group(1))
+    # "How's the book shelf?" is a description question only when the subject
+    # is a known object/person; "How's the traffic in Central" must stay
+    # unparsed rather than becoming a bogus DESCRIBE target.
+    match = GENERIC_HOW_PATTERN.match(spoken)
+    if match is not None:
+        fragment = _clean_target(match.group(1))
+        if fragment:
+            first = fragment.split()[0]
+            if first in GENERIC_HOW_EXCLUDE:
+                return None
+            if fragment in PRONOUNS or fragment in PERSON_PRONOUNS:
+                return _describe_request(fragment)
+            canonical = canonical_object(fragment)
+            if canonical in object_words() or fragment in {
+                "person",
+                "man",
+                "woman",
+                "child",
+                "guy",
+                "lady",
+                "something",
+                "anything",
+            }:
+                return _describe_request(fragment)
+    return None
+
+
+def _parse_count(spoken: str) -> Request | None:
+    match = HOW_MANY.match(spoken)
+    if match is None:
+        return None
+    rest = match.group(1).strip()
+    for tail in COUNT_TAILS:
+        if rest.endswith(tail):
+            rest = rest[: -len(tail)].strip()
+            break
+    target = _clean_target(rest)
+    if not target:
+        return None
+    return Request(Intent.COUNT, target=target)
+
+
+def _parse_misc_questions(spoken: str) -> Request | None:
+    if _contains(spoken, TIME_PHRASES) is not None:
+        return Request(Intent.TIME)
+    if _contains(spoken, BRIGHTNESS_PHRASES) is not None:
+        return Request(Intent.BRIGHTNESS)
+    if _contains(spoken, CROWD_PHRASES) is not None:
+        return Request(Intent.CROWD)
+    return None
+
+
+def _parse_reason(spoken: str) -> Request | None:
+    """Visual reasoning questions that need the VLM, not just a label."""
+    if _contains(spoken, ROOM_PHRASES) is not None:
+        return None
+    if _contains(spoken, REASON_PHRASES) is not None:
+        return Request(Intent.REASON)
+    if HOLDING_QUESTION.match(spoken) is not None:
+        return Request(Intent.REASON)
+    if spoken.startswith(
+        (
+            "what is on ",
+            "what's on ",
+            "what is inside ",
+            "what's inside ",
+            "what is in the ",
+            "what's in the ",
+        )
+    ):
+        return Request(Intent.REASON)
+    # Spatial questions about an object ("what's behind this person?",
+    # "what is next to the sofa?") go to the VLM on the whole frame. Keep
+    # "what's in front of me?" as SCENE via the exclusion below.
+    if (
+        SPATIAL_QUESTION.search(spoken) is not None
+        and SPATIAL_EXCLUDE.search(spoken) is None
+    ):
+        return Request(Intent.REASON)
+    # Follow-up questions such as "what else is behind the person?" or
+    # "what else is on the table?" are visual reasoning too. Leave sign/place
+    # phrasing to the sign harness.
+    if spoken.startswith(("what else", "anything else")) and not any(
+        word in spoken
+        for word in ("sign", "signs", "exit", "exits", "bus", "station", "mtr")
+    ):
+        return Request(Intent.REASON)
+    return None
+
+
+_ALARM_NOUN = (
+    r"(?:the\s+)?(?:path\s+)?(?:alarms?|alerts?|alert\s+sounds?|"
+    r"warning\s+sounds?|beeps?)"
+)
+_WAKE_NOUN = (
+    r"(?:the\s+)?(?:wake(?:\s*up)?|wake\s+word|wake\s+phrase|"
+    r"always[\s-]+listen(?:ing)?|listening)"
+)
+_STATUS_PATTERNS = (
+    (
+        re.compile(
+            rf"^(?:is|are)\s+{_ALARM_NOUN}\s+(?:currently\s+)?"
+            r"(?:turned\s+|switched\s+)?(on|off)$"
+        ),
+        Intent.ALARM_STATUS,
+    ),
+    (
+        re.compile(
+            rf"^(?:is|are)\s+{_WAKE_NOUN}\s+(?:currently\s+)?"
+            r"(?:turned\s+|switched\s+)?(on|off)$"
+        ),
+        Intent.WAKE_STATUS,
+    ),
+)
+_TOGGLE_PATTERNS = (
+    (
+        re.compile(
+            rf"^(?:turn|switch|power)\s+(on|off)\s+{_ALARM_NOUN}$"
+        ),
+        Intent.ALARM,
+    ),
+    (
+        re.compile(
+            rf"^(?:turn|switch|power)\s+{_ALARM_NOUN}\s+(on|off)$"
+        ),
+        Intent.ALARM,
+    ),
+    (
+        re.compile(rf"^{_ALARM_NOUN}\s+(on|off)$"),
+        Intent.ALARM,
+    ),
+    (
+        re.compile(
+            rf"^(enable|disable|activate|deactivate)\s+{_ALARM_NOUN}$"
+        ),
+        Intent.ALARM,
+    ),
+    (
+        re.compile(
+            rf"^(?:turn|switch|power)\s+(on|off)\s+{_WAKE_NOUN}$"
+        ),
+        Intent.WAKE,
+    ),
+    (
+        re.compile(
+            rf"^(?:turn|switch|power)\s+{_WAKE_NOUN}\s+(on|off)$"
+        ),
+        Intent.WAKE,
+    ),
+    (
+        re.compile(rf"^{_WAKE_NOUN}\s+(on|off)$"),
+        Intent.WAKE,
+    ),
+    (
+        re.compile(
+            rf"^(enable|disable|activate|deactivate)\s+{_WAKE_NOUN}$"
+        ),
+        Intent.WAKE,
+    ),
+)
+_ON_WORDS = frozenset({"on", "enable", "activate"})
+_OFF_WORDS = frozenset({"off", "disable", "deactivate"})
+
+
+def _parse_toggle(spoken: str) -> Request | None:
+    """Voice switches and yes/no status questions for alarms and wake."""
+    for pattern, intent in _STATUS_PATTERNS:
+        match = pattern.match(spoken)
+        if match is None:
+            continue
+        state = match.group(1)
+        target = "on" if state in _ON_WORDS else "off"
+        return Request(intent, target=target)
+    for pattern, intent in _TOGGLE_PATTERNS:
+        match = pattern.match(spoken)
+        if match is None:
+            continue
+        state = match.group(1)
+        target = "on" if state in _ON_WORDS else "off"
+        return Request(intent, target=target)
+    return None
+
+
+def _parse_pet_check(spoken: str) -> Request | None:
+    """'Is the dog in the room?' is a normal object CHECK."""
+    words = spoken.split()
+    if len(words) >= 3 and words[0] in {"is", "are"} and words[1] in {"the", "my", "a"}:
+        animal = words[2]
+        if animal in {"dog", "cat", "puppy", "kitten"}:
+            target = {
+                "puppy": "dog",
+                "kitten": "cat",
+            }.get(animal, animal)
+            if not any(
+                verb in words
+                for verb in ("doing", "walking", "standing", "sitting", "lying")
+            ):
+                return Request(Intent.CHECK, target=target)
+    return None
+
+
 def _parse_place(spoken: str) -> Request | None:
     phrase = _contains(spoken, PLACE_PHRASES)
     if phrase is None:
@@ -1184,7 +1999,15 @@ def _parse_motion(spoken: str) -> Request | None:
 def _parse_activity(spoken: str) -> Request | None:
     if _contains(spoken, ACTIVITY_PHRASES) is None:
         return None
-    return Request(Intent.ACTIVITY, target="person")
+    reference = next(
+        (
+            word
+            for word in spoken.split()
+            if word in PERSON_PRONOUNS or word == "it"
+        ),
+        None,
+    )
+    return Request(Intent.ACTIVITY, target="person", reference=reference)
 
 
 def parse(text: str) -> Request:
@@ -1218,6 +2041,30 @@ def parse(text: str) -> Request:
     if _contains(spoken, FLOOR_PHRASES) is not None:
         return Request(Intent.FLOOR)
 
+    toggle_request = _parse_toggle(spoken)
+    if toggle_request is not None:
+        return toggle_request
+
+    like_request = _parse_like(spoken)
+    if like_request is not None:
+        return like_request
+
+    count_request = _parse_count(spoken)
+    if count_request is not None:
+        return count_request
+
+    misc_request = _parse_misc_questions(spoken)
+    if misc_request is not None:
+        return misc_request
+
+    read_request = _parse_read(spoken)
+    if read_request is not None:
+        return read_request
+
+    reason_request = _parse_reason(spoken)
+    if reason_request is not None:
+        return reason_request
+
     sign_request = _parse_sign(spoken)
     if sign_request is not None:
         return sign_request
@@ -1240,6 +2087,20 @@ def parse(text: str) -> Request:
     place_request = _parse_place(spoken)
     if place_request is not None:
         return place_request
+
+    pet_request = _parse_pet_check(spoken)
+    if pet_request is not None:
+        return pet_request
+
+    for pattern in (
+        re.compile(r"^where did (?:my|the|a|an) (.+?) go$"),
+        re.compile(r"^where did i (?:put|leave|drop) (?:my|the|a|an) (.+)$"),
+    ):
+        match = pattern.search(spoken)
+        if match is not None:
+            target = _clean_target(match.group(1))
+            if target:
+                return Request(Intent.LOCATE, target)
 
     for prefix in CHECK_PREFIXES:
         rest = _starts_with(spoken, (prefix,))
@@ -1269,7 +2130,7 @@ def parse(text: str) -> Request:
         if not spoken.startswith(prefix):
             continue
         target = _clean_target(spoken[len(prefix) :])
-        if target in PRONOUNS:
+        if target in PRONOUNS or target in PERSON_PRONOUNS:
             return Request(Intent.LOCATE, None, reference=target)
         if target and target not in SCENE_TARGETS:
             return Request(Intent.LOCATE, target)
@@ -1295,6 +2156,8 @@ def parse(text: str) -> Request:
         ("what's this", "this"),
         ("what is that", "that"),
         ("what's that", "that"),
+        ("what is it", "it"),
+        ("what's it", "it"),
         ("what does it look like", "it"),
         ("what does that look like", "that"),
         ("how does it look", "it"),
@@ -1305,10 +2168,12 @@ def parse(text: str) -> Request:
     for prefix in DESCRIBE_PREFIXES:
         if spoken.startswith(prefix):
             fragment = _clean_target(spoken[len(prefix):])
-            if fragment in PRONOUNS:
+            if fragment in PRONOUNS or fragment in PERSON_PRONOUNS:
                 return Request(Intent.DESCRIBE, None, reference=fragment)
-            if fragment in {"scene", "room"}:
+            if fragment == "scene":
                 return Request(Intent.SCENE)
+            if fragment == "room":
+                return Request(Intent.DESCRIBE)
             if fragment and fragment not in SCENE_TARGETS:
                 return Request(Intent.DESCRIBE, fragment)
             return Request(Intent.DESCRIBE)
@@ -1466,8 +2331,10 @@ def _parse_tolerant(spoken: str) -> Request | None:
         if rest is None:
             continue
         fragment = _strip_target(rest)
-        if fragment in {"scene", "room"}:
+        if fragment == "scene":
             return Request(Intent.SCENE)
+        if fragment == "room":
+            return Request(Intent.DESCRIBE)
         if fragment and fragment not in SCENE_TARGETS:
             return Request(Intent.DESCRIBE, fragment)
         return Request(Intent.DESCRIBE)
@@ -1535,6 +2402,16 @@ HANDS_FREE_INTENTS = frozenset(
         Intent.LIGHT,
         Intent.GROUND,
         Intent.FLOOR,
+        Intent.READ,
+        Intent.REASON,
+        Intent.ALARM,
+        Intent.WAKE,
+        Intent.ALARM_STATUS,
+        Intent.WAKE_STATUS,
+        Intent.COUNT,
+        Intent.TIME,
+        Intent.BRIGHTNESS,
+        Intent.CROWD,
     }
 )
 

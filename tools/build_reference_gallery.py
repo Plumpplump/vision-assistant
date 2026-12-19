@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Author: David Li, SISHK
 
-"""Build the local image-reference gallery with MobileCLIP2.
+"""Build the local image-reference gallery with MobileCLIP2-S2.
 
 The app compares a live frame with a handful of reference photos to avoid
 guessing a skyline/landmark and to separate a bus stop from a street lamp.
@@ -10,7 +10,7 @@ Only the embeddings and a small manifest are shipped; the source photos stay in
 
     python tools/build_reference_gallery.py
 
-Requires the MobileCLIP2 bundle and the sample photos. Re-run after replacing
+Requires the MobileCLIP2-S2 bundle and the sample photos. Re-run after replacing
 the references. Verify the source photo licences before distributing the
 gallery; the embeddings are derived from them.
 """
@@ -74,7 +74,7 @@ REFERENCES = [
 def main() -> int:
     clip = ClipSearch()
     if not clip.available():
-        print(f"MobileCLIP2 unavailable: {clip.error}", file=sys.stderr)
+        print(f"MobileCLIP2-S2 unavailable: {clip.error}", file=sys.stderr)
         return 1
     embeddings = []
     rows = []
@@ -104,7 +104,7 @@ def main() -> int:
         json.dumps(
             {
                 "note": "Embeddings derived from sample_photos; verify source photo licences before distribution.",
-                "model": "MobileCLIP2-B",
+                "model": "MobileCLIP2-S2",
                 "entries": rows,
             },
             indent=2,

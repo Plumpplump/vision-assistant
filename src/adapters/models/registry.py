@@ -51,10 +51,10 @@ def create_describer(name: str | None = None) -> Describer:
 
 def _pick_auto() -> str:
     try:
-        from .qwen_vlm import bundle_available
+        from .smolvlm2 import bundle_available
     except ImportError:
         return DEFAULT_BACKEND
-    return "qwen3.5-0.8b" if bundle_available() else DEFAULT_BACKEND
+    return "smolvlm2-500m" if bundle_available() else DEFAULT_BACKEND
 
 
 def _install() -> None:
@@ -62,10 +62,19 @@ def _install() -> None:
 
     register("fake", FakeDescriber, "demo", "template")
     try:
-        from .qwen_vlm import QwenVlmDescriber
+        from .smolvlm2 import SmolVlmDescriber
     except ImportError:  # optional heavy adapter
         return
-    register("qwen3.5-0.8b", QwenVlmDescriber, "qwen", "vlm")
+    register(
+        "smolvlm2-500m",
+        SmolVlmDescriber,
+        "smolvlm2",
+        "smolvlm",
+        "vlm",
+        # Migration aliases: old settings.json files may still name Qwen.
+        "qwen3.5-0.8b",
+        "qwen",
+    )
 
 
 _install()

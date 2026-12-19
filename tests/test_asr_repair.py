@@ -76,3 +76,44 @@ def test_punctuation_and_case_are_preserved():
 def test_summary_is_readable():
     result = repair_transcript("where is exit b and the bust stop")
     assert "bust stop" in result.summary()
+
+
+@pytest.mark.parametrize(
+    ("heard", "expected"),
+    [
+        (
+            "What is hearing is nine of them. What's behind me? What's behind me?",
+            "What's behind me",
+        ),
+        ("what is behine me", "what is behind me"),
+        ("whats behind this person", "what's behind this person"),
+        ("what is in front on me", "what is in front of me"),
+        ("what is in frnt of me", "what is in front of me"),
+        ("uh what's behind me please", "what's behind me"),
+        ("what does the lable say", "what does the label say"),
+        ("what is on the labal", "what is on the label"),
+        ("Time on the wake up.", "turn on the wake up."),
+    ],
+)
+def test_hotword_mistranscriptions_are_repaired(heard, expected):
+    result = repair_transcript(heard)
+    assert result.text == expected
+    assert result.changed is (heard != expected)
+
+
+def test_noisy_utterances_without_a_command_stay_unchanged():
+    for text in (
+        "Lots of",
+        "Me.",
+        "and cut out the squeezing outside.",
+        "Yo Yuma Kaisenga kind of got it.",
+    ):
+        assert repair_transcript(text).text == text
+
+
+def test_long_background_speech_is_not_shortened_into_a_command():
+    text = (
+        "so we were talking about the room and the weather and I said "
+        "what is this place to my friend yesterday"
+    )
+    assert repair_transcript(text).text == text

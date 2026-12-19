@@ -912,9 +912,9 @@ async def test_free_form_visual_question_goes_to_the_describer():
     assistant, speaker, _frame, _events = build()
     describer = StubDescriber()
     assistant.describer = describer
-    reply = await assistant.ask("how many people are here")
+    reply = await assistant.ask("how old is the building")
     assert reply == "A red cup on the table."
-    assert describer.questions == ["how many people are here"]
+    assert describer.questions == ["how old is the building"]
     assert speaker.said[-1] == reply
 
 
@@ -964,9 +964,9 @@ async def test_chit_chat_does_not_reach_the_describer():
 @pytest.mark.asyncio
 async def test_free_form_question_without_a_model_keeps_the_polite_fallback():
     assistant, _speaker, _frame, _events = build()  # FakeDescriber
-    reply = await assistant.ask("how many people are here")
+    reply = await assistant.ask("how old is the building")
     assert reply.startswith("Sorry, I didn't catch that")
-    assert "how many people are here" in reply
+    assert "how old is the building" in reply
 
 
 class FakeClip:
