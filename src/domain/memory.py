@@ -60,6 +60,7 @@ class ConversationMemory:
     _scene: dict[str, Referent] = field(default_factory=dict)
     _prominent: str = ""
     _last: Referent | None = None
+    _last_query: Referent | None = None
     _by_kind: dict[str, Referent] = field(default_factory=dict)
     _turns: list[Turn] = field(default_factory=list)
 
@@ -115,6 +116,50 @@ class ConversationMemory:
         if referent.kind in {"object", "person"}:
             self._scene[referent.label] = referent
         return referent
+
+    def remember_query(
+        self, label: str, now: float | None = None
+    ) -> Referent | None:
+        """Remember the object the user just asked about, even if not found.
+
+        "Can you see cups on the table?" -> (no cups yet) -> "How many?" still
+        needs the noun "cup", so the query target is stored separately and does
+        not replace the primary "it" referent.
+        """
+        now = time.monotonic() if now is None else now
+        cleaned = canonical_object(label) or " ".join((label or "").lower().split())
+        if not cleaned:
+            return None
+        referent = Referent(kind="query", label=cleaned, at=now)
+        self._last_query = referent
+        return referent
+
+    def last_query(self, now: float | None = None) -> Referent | None:
+        now = time.monotonic() if now is None else now
+        if self._last_query is not None and self._last_query.fresh(
+            now, self.max_age
+        ):
+            return self._last_query
+        return None
+
+    def count_referent(self, now: float | None = None) -> Referent | None:
+        """The freshest noun a bare "How many?" can refer to."""
+        now = time.monotonic() if now is None else now
+        candidates = [
+            referent
+            for referent in (
+                self._last_query,
+                self._by_kind.get("count"),
+                self._last,
+            )
+            if referent is not None
+            and referent.label
+            and referent.kind not in {"sign", "place"}
+            and referent.fresh(now, self.max_age)
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda referent: referent.at)
 
     def note_turn(
         self,
@@ -218,6 +263,7 @@ class ConversationMemory:
         self._scene.clear()
         self._prominent = ""
         self._last = None
+        self._last_query = None
         self._by_kind.clear()
         self._turns.clear()
 

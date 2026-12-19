@@ -191,6 +191,31 @@
       "file": "sample_photos/HK/images2.jpeg",
       "label": "street corner with traffic and pedestrians",
       "kind": "road"
+    },
+    {
+      "file": "sample_photos/Toilet/10-beautiful-hong-kong-bathrooms-youll-want-to-linger-in-274-2.webp",
+      "label": "a toilet or bathroom",
+      "kind": "toilet"
+    },
+    {
+      "file": "sample_photos/Toilet/HK+Toilet+Room+Toilet+1.jpeg.webp",
+      "label": "a toilet or bathroom",
+      "kind": "toilet"
+    },
+    {
+      "file": "sample_photos/Toilet/Pasted 2026-12-19 at 9.01.38 PM.png",
+      "label": "a toilet or bathroom",
+      "kind": "toilet"
+    },
+    {
+      "file": "sample_photos/Toilet/images.jpeg",
+      "label": "a toilet or bathroom",
+      "kind": "toilet"
+    },
+    {
+      "file": "sample_photos/Toilet/toilet.jpg",
+      "label": "a toilet or bathroom",
+      "kind": "toilet"
     }
   ]
 }

@@ -29,6 +29,9 @@ decides what ships.
                  adapters/detection/tracker.py    (stable IDs)
     Notes      : ~20-40 ms per frame for detection on this CPU (box decode +
                  letterbox), much faster than the old YOLO11n export.
+                 detect_tiled() runs 4-9 overlapping zoomed tiles on request
+                 (locate/count/describe/scene) for small/far objects; boxes
+                 are mapped back and merged with NMS + containment.
 
 1.1a MoveNet SinglePose Lightning (person pose)
     Files      : src/assets/models/movenet/model.onnx (9.4 MB)
@@ -118,11 +121,14 @@ decides what ships.
                  tokenizer.json, preprocessor_config.json, open_clip_config.json
                  (198 MB total)
     Role       : "find my keys" / "is there a mug" outside COCO; sign concept
-                 confirmation; reference gallery embeddings; verification of
+                 confirmation; reference gallery embeddings; room classification
+                 (text prompts + Toilet reference anchor); verification of
                  low-confidence YOLO boxes.
     Licence    : apple-amlr (research licence; review before distribution).
     Code       : adapters/models/clip.py (ClipSearch = "mobileclip2-s2")
                  adapters/models/gallery.py (reference gallery)
+                 adapters/models/rooms.py (RoomClassifier: 15 room types)
+                 domain/rooms.py (room aliases, labels, prompts)
     Notes      : 256x256 input, 512-d embeddings, tokenizer pads with id 0;
                  threshold 0.22 (Settings.clip_threshold); image tower
                  ~60-80 ms on CPU. The reference gallery was rebuilt with S2.
@@ -264,8 +270,12 @@ src/domain/              pure logic, no I/O, no Flet:
                          concepts.
   memory.py              ConversationMemory referents (90 s, 12 turns);
                          person pronouns, primary=False count context.
+  rooms.py               room aliases/labels/prompts, room-content and room-check
+                         question helpers (no model imports).
   asr_repair.py          deterministic transit-word repair + hotword repair.
-  hotwords.py            noisy-ASR hotword repair: phrase/one-edit domain
+  hotwords.py            noisy-ASR transcription repair database: phrase
+                         patterns, clipped lead-ins, one-edit domain words,
+                         plural guard, command-clause extraction
                          words and command-clause extraction (<= 18 words).
   signs.py               SignReading schema, OCR/VLM sign parsing, concise
                          answers (MTR exits, direction, bus route, stations).
@@ -315,7 +325,9 @@ src/adapters/            I/O and models:
   models/smolvlm2.py     SmolVLM2 Describer adapter; prompt policy/cleaning.
   models/clip.py         MobileCLIP2-S2 embeddings + open-vocab scoring.
   models/gallery.py      MobileCLIP2-S2 reference gallery (HK city,
-                         promenade vs road, bus-stop vs lamp).
+                         promenade vs road, bus-stop vs lamp, Toilet room refs).
+  models/rooms.py        RoomClassifier: text prompts + reference evidence ->
+                         toilet/kitchen/bedroom/etc with margin/abstention.
   ocr/rapidocr.py        PP-OCRv6-small reader through rapidocr package with
                          bundled local ONNX paths; graceful unavailable.
   depth/depth_anything.py  Depth Anything V2 Small ONNX adapter.
@@ -348,7 +360,8 @@ tools/fetch_models.py    copies Paradee/g2p from sibling if present, downloads
                          (--vision) MobileCLIP2-S2 + SmolVLM2-500M; --verify.
 tools/package_models.py  APK profiles: apk (~250 MB core), apk-vision (~739 MB),
                          apk-full (~939 MB), full.
-tools/build_reference_gallery.py embeds sample_photos with MobileCLIP2-S2.
+tools/build_reference_gallery.py embeds sample_photos (HK, Lamps, bus, Ocean
+                         Promenade, Toilet) with MobileCLIP2-S2 (43 refs).
 tools/patch_android_apk.py  adds libcxxshim.so and re-signs APK.
 tools/android/libcxxshim.cpp Android libc++ symbol shim for sherpa-onnx.
 tools/bench_asr.py       WER/RTF benchmark.
@@ -358,7 +371,7 @@ tools/build_osm_graph.py OSM extract -> bundled pedestrian graph (ODbL).
 tools/label_signals.py   traffic-signal crop proposals/manifest/split.
 tools/train_vertical_motion.py TinyHAR training/export (dev torch).
 
-tests/                   879 pytest unit tests. test_yolo, test_paradee,
+tests/                   1014 pytest unit tests. test_yolo, test_paradee,
                          test_asr, test_clip, test_gallery, test_vlm and
                          test_reading auto-skip model checks when assets are
                          missing.

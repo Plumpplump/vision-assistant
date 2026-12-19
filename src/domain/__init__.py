@@ -31,6 +31,14 @@ from .intents import (
     parse,
     strip_wake_word,
 )
+from .rooms import (
+    ROOM_SPECS,
+    asks_room_contents,
+    is_room_check_question,
+    room_check_kind,
+    room_kind_from_phrase,
+    room_label,
+)
 from .scene import describe_items, describe_scene, scene_items, speakable
 from .settings import Settings
 from .signs import SignKind, SignReading, answer_place, answer_sign, parse_sign_text
@@ -72,6 +80,7 @@ __all__ = [
     "Referent",
     "RepairResult",
     "Request",
+    "ROOM_SPECS",
     "SceneItem",
     "Settings",
     "SignKind",
@@ -80,6 +89,7 @@ __all__ = [
     "Turn",
     "Vertical",
     "answer_place",
+    "asks_room_contents",
     "answer_sign",
     "band_from_distance",
     "band_from_ratio",
@@ -90,6 +100,7 @@ __all__ = [
     "distance_speech",
     "describe_scene",
     "hands_free_intent",
+    "is_room_check_question",
     "hint_kind",
     "object_words",
     "pan_of",
@@ -97,6 +108,9 @@ __all__ = [
     "parse_sign_text",
     "position_word",
     "repair_transcript",
+    "room_check_kind",
+    "room_kind_from_phrase",
+    "room_label",
     "scene_items",
     "schema_for",
     "size_ratio",

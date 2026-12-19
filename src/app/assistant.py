@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
 import threading
 import time
 import traceback
@@ -20,7 +21,7 @@ import numpy as np
 
 from adapters.capture import Frame, FrameSource, create_source
 from adapters.depth import create_depth_estimator
-from adapters.detection import Tracker, YoloDetector
+from adapters.detection import Tracker, YoloDetector, merge_detections
 from adapters.detection.signs import SignDetector
 from adapters.models import (
     DescribeRequest,
@@ -30,6 +31,7 @@ from adapters.models import (
 )
 from adapters.models.clip import ClipSearch
 from adapters.models.gallery import ReferenceGallery
+from adapters.models.rooms import RoomClassifier
 from adapters.ocr import create_text_reader
 from adapters.paths import assets_dir
 from adapters.pose import MoveNetPose
@@ -91,7 +93,21 @@ from domain.distance import (
 from domain.altitude import FloorState, pressure_to_altitude
 from domain.depth import analyze_depth
 from domain.heading import HeadingFilter, HeadingReading, heading_from_magnetometer
-from domain.intents import ROOM_PHRASES, looks_like_question, normalize
+from domain.intents import (
+    ROOM_PHRASES,
+    asks_place_contents,
+    looks_like_question,
+    normalize,
+)
+from domain.rooms import (
+    ROOM_SPECS,
+    asks_room_contents,
+    asks_room_identity,
+    room_check_kind,
+    room_conflict_words,
+    room_kind_from_phrase,
+    room_label,
+)
 from domain.lexicon import canonical_object
 from domain.motion import (
     MotionPipeline,
@@ -208,6 +224,11 @@ class Assistant:
     # Detector boxes below this score are answered with a hedge ("It could
     # be...") unless CLIP strongly confirms the crop.
     UNCERTAIN_SCORE = 0.60
+    # Request-time zoomed tile scan for small/far objects. The whole frame is
+    # 640 input already, so small objects are only a few pixels; overlapping
+    # tiles are letterboxed to the same size, making them several times larger.
+    FINE_SCAN_MIN_CONFIDENCE = 0.18
+    FINE_SCAN_CONFIDENCE_FACTOR = 0.65
 
     def __init__(
         self,
@@ -269,6 +290,7 @@ class Assistant:
         self._activity_cache: dict[int, Activity] = {}
         self._pose_at = 0.0
         self.gallery = ReferenceGallery()
+        self.room_classifier = RoomClassifier()
         # Conversation memory resolves "it"/"there" to what the user last asked
         # about; the harness coordinates the sign/place model loop.
         self.memory = ConversationMemory()
@@ -1772,15 +1794,181 @@ class Assistant:
                 Referent(kind="person", label="person", detail=answer)
             )
 
-    def _scene_context(self) -> str:
+    @staticmethod
+    def _detection_for_scene_item(
+        item, detections: list[Detection]
+    ) -> Detection | None:
+        """Find the detection that produced a SceneItem (prefer exact box)."""
+        candidates = [
+            detection
+            for detection in detections
+            if speakable(detection.label) == item.label
+        ]
+        if not candidates:
+            return None
+        for detection in candidates:
+            if detection.box == item.box:
+                return detection
+        return max(candidates, key=lambda detection: detection.score)
+
+    async def _primary_scene_certain(
+        self,
+        items,
+        detections: list[Detection],
+        frame: Frame | None,
+    ) -> bool:
+        """Is the main (largest) scene item confident enough to state plainly?
+
+        A single marginal extra box used to prefix the whole summary with
+        "I am not sure." even when the main obstacle was high confidence. Only
+        the primary item gates that blanket hedge; if its YOLO score is low,
+        CLIP can confirm the crop instead of staying unsure.
+        """
+        if not items:
+            return True
+        detection = self._detection_for_scene_item(items[0], detections)
+        if detection is None:
+            return True
+        if detection.score >= self.UNCERTAIN_SCORE:
+            return True
+        if frame is not None and self.clip.available():
+            _verified, certain = await self._detection_check(
+                detection.label, detection, frame
+            )
+            return certain
+        return False
+
+    async def _room_match(self):
+        """Classify the current room with CLIP text prompts + references."""
+        frame = self.last_frame
+        if frame is None or frame.image is None or self.room_classifier is None:
+            return None
+        if type(self.room_classifier) is RoomClassifier:
+            if (
+                self._describe_active
+                or not self.clip.available()
+                or not hasattr(self.clip, "encode_image")
+                or not hasattr(self.clip, "embed_prompt")
+            ):
+                return None
+        if self._describe_active:
+            return None
+        self._describe_active = True
+        try:
+            match = await asyncio.to_thread(
+                self.room_classifier.classify,
+                frame.image,
+                self.clip,
+                self.gallery,
+            )
+        except Exception:
+            traceback.print_exc()
+            return None
+        finally:
+            self._describe_active = False
+        if match is not None:
+            print(
+                f"[room] {match.kind} score {match.score:.2f} "
+                f"margin {match.margin:.2f} ({match.source}) "
+                f"confident={match.confident}",
+                flush=True,
+            )
+        return match
+
+    async def _handle_room_check(self, kind: str) -> str:
+        asked_label = room_label(kind)
+        match = await self._room_match()
+        if match is None or not match.confident:
+            return f"I can't tell for sure whether this is {asked_label}."
+        if match.kind == kind:
+            return f"Yes, this looks like {match.label}."
+        return f"No, this looks like {match.label}, not {asked_label}."
+
+    @staticmethod
+    def _room_answer_conflicts(answer: str, room) -> bool:
+        lowered = (answer or "").lower()
+        for kind in ROOM_SPECS:
+            if kind == room.kind:
+                continue
+            for word in room_conflict_words(kind):
+                if re.search(rf"\b{re.escape(word)}\b", lowered):
+                    return True
+        return False
+
+    def _scene_context(self, detections: list[Detection] | None = None) -> str:
         counts: dict[str, int] = {}
-        for detection in self.scene.detections:
+        pool = self.scene.detections if detections is None else detections
+        for detection in pool:
             label = speakable(detection.label)
             counts[label] = counts.get(label, 0) + 1
         return ", ".join(
             f"{count} {label if count == 1 else self._plural(label)}"
             for label, count in sorted(counts.items())
         )
+
+    def _supports_fine_scan(self) -> bool:
+        return bool(
+            callable(getattr(self.detector, "detect_tiled", None))
+            and not getattr(self.detector, "error", None)
+        )
+
+    async def _fine_scan(self, target: str | None = None) -> list[Detection]:
+        """Run a zoomed overlapping-tile YOLO pass on the current frame.
+
+        Only on request (locate/count/describe/scene), never every perception
+        tick: on CPU it is ~4-9 detector passes (~0.1 s here). This is what
+        lets a small cup on a far table be found without walking up to it.
+        """
+        if not self._supports_fine_scan() or self._describe_active:
+            return []
+        frame = self.last_frame
+        if frame is None or frame.image is None:
+            return []
+        detect_tiled = self.detector.detect_tiled
+        confidence = max(
+            self.FINE_SCAN_MIN_CONFIDENCE,
+            min(0.60, self.settings.confidence * self.FINE_SCAN_CONFIDENCE_FACTOR),
+        )
+        self._describe_active = True
+        try:
+            detections = await asyncio.to_thread(
+                detect_tiled, frame.image, confidence=confidence
+            )
+        except Exception:
+            traceback.print_exc()
+            return []
+        finally:
+            self._describe_active = False
+        if not detections:
+            return []
+        labels = ", ".join(
+            f"{detection.label} {detection.score:.2f}"
+            for detection in detections[:5]
+        )
+        suffix = f" for {target!r}" if target else ""
+        print(
+            f"[zoom] {len(detections)} candidates{suffix}: {labels}",
+            flush=True,
+        )
+        return detections
+
+    def _match_in(
+        self, detections: list[Detection], target: str
+    ) -> Detection | None:
+        """Best fuzzy label match in a list of detections (scene or zoomed)."""
+        wanted = canonical_target(target)
+        best: Detection | None = None
+        best_score = 0.0
+        for detection in detections:
+            score = max(
+                SequenceMatcher(None, detection.label, wanted).ratio(),
+                SequenceMatcher(None, speakable(detection.label), wanted).ratio(),
+            )
+            if wanted in detection.label or detection.label in wanted:
+                score = max(score, 0.9)
+            if score > best_score:
+                best_score, best = score, detection
+        return best if best_score >= 0.6 else None
 
     def _with_memory_context(self, question: str) -> str:
         """Keep a VLM answer consistent with earlier detector counts."""
@@ -1926,6 +2114,16 @@ class Assistant:
 
     async def _respond(self, request: Request, text: str = "") -> str:
         bare_identify = normalize(text) in self.BARE_IDENTIFY_QUESTIONS
+        if request.target and request.intent in {
+            Intent.CHECK,
+            Intent.LOCATE,
+            Intent.DESCRIBE,
+            Intent.COUNT,
+            Intent.FIND,
+        }:
+            # Keep the noun for a follow-up "How many?" even if the locate
+            # attempt below finds nothing in the frame right now.
+            self.memory.remember_query(request.target)
         referent = None if bare_identify else self._referent_for(request, text)
         if (
             request.intent in {Intent.DESCRIBE, Intent.LOCATE}
@@ -1964,19 +2162,45 @@ class Assistant:
                     return detail
                 return f"Yes, {referent.label}."
         if request.intent is Intent.SCENE:
-            reply = describe_items(self.scene.items)
-            if reply and any(
-                detection.score < self.UNCERTAIN_SCORE
-                for detection in self.scene.detections
+            frame = self.last_frame
+            detections = self.scene.detections
+            items = self.scene.items
+            fine = await self._fine_scan()
+            if fine and frame is not None:
+                detections = merge_detections(list(detections) + list(fine))
+                items = scene_items(
+                    detections,
+                    frame.width,
+                    frame.height,
+                    camera=self.camera,
+                    surface_height_m=self.settings.surface_height_m,
+                    min_ratio=self.settings.min_size_ratio,
+                )
+            # If the detector sees nothing at all, a real VLM can still answer
+            # "what do you see?" from the whole frame instead of reporting an
+            # empty scene.
+            if (
+                not items
+                and self.describer.name != "fake"
+                and not self.describer.error
+                and frame is not None
+                and frame.image is not None
+            ):
+                return await self._describe(
+                    None, text or "What do you see?", full_frame=True
+                )
+            reply = describe_items(items)
+            if reply and not await self._primary_scene_certain(
+                items, detections, frame
             ):
                 reply = f"I am not sure. {reply}"
             # In a street/skyline scene the detector may only see people and
             # cars. Add a local HK reference match when the frame looks like
             # one of the bundled city views.
-            if not self.scene.items or all(
+            if not items or all(
                 item.label
                 in {"person", "car", "bus", "truck", "bicycle", "motorcycle"}
-                for item in self.scene.items
+                for item in items
             ):
                 surface = await self._surface_context()
                 if surface:
@@ -2007,9 +2231,21 @@ class Assistant:
         if request.intent is Intent.FLOOR:
             return await self.read_floor_sign()
         if request.intent is Intent.COUNT:
-            reply = self._describe_count(request)
-            canonical = canonical_object(request.target or "") or (
-                request.target or "count"
+            count_request = request
+            if not request.target:
+                reference = self.memory.count_referent()
+                if reference is not None and reference.label:
+                    count_request = Request(
+                        Intent.COUNT,
+                        target=reference.label,
+                        reference=reference.label,
+                    )
+            if not count_request.target:
+                return await self._describe_count(count_request)
+            self.memory.remember_query(count_request.target)
+            reply = await self._describe_count(count_request)
+            canonical = canonical_object(count_request.target or "") or (
+                count_request.target or "count"
             )
             self.memory.remember(
                 Referent(
@@ -2062,10 +2298,16 @@ class Assistant:
         if request.intent is Intent.REASON:
             return await self._handle_reason(request, text)
         if request.intent is Intent.SIGN:
+            room_kind = room_check_kind(text)
+            if room_kind is not None:
+                return await self._handle_room_check(room_kind)
             return await self._handle_sign(request, text)
         if request.intent is Intent.PLACE:
             return await self._handle_place(request, text)
         if request.intent is Intent.CHECK:
+            room_kind = room_check_kind(text)
+            if room_kind is not None:
+                return await self._handle_room_check(room_kind)
             return await self._locate(self._target_for(request), yes_no=True)
         if request.intent is Intent.LOCATE:
             return await self._locate(self._target_for(request), yes_no=False)
@@ -2102,8 +2344,14 @@ class Assistant:
             # Keep the user's wording: "what colour is the cup?" must reach the
             # VLM as that question, not be flattened to "describe the cup".
             spoken = normalize(text)
-            full_frame = any(phrase in spoken for phrase in ROOM_PHRASES) or any(
-                word in spoken for word in ("picture", "photo", "image", "view")
+            full_frame = (
+                any(phrase in spoken for phrase in ROOM_PHRASES)
+                or asks_room_identity(text)
+                or asks_place_contents(text)
+                or any(
+                    word in spoken
+                    for word in ("picture", "photo", "image", "view")
+                )
             )
             return await self._describe(
                 target, text, full_frame=full_frame, referent=referent
@@ -2386,8 +2634,8 @@ class Assistant:
             return word[:-1] + "ies"
         return word + "s"
 
-    def _describe_count(self, request: Request) -> str:
-        """Count matching detector boxes; hedge when any box is low confidence."""
+    async def _describe_count(self, request: Request) -> str:
+        """Count matching boxes, including a zoomed pass for small objects."""
         target = request.target or ""
         if not target:
             return "What should I count?"
@@ -2395,20 +2643,53 @@ class Assistant:
         label = "person" if canonical == "person" else speakable(canonical)
         noun = label if label else target
         plural = self._plural(noun)
+        frame = self.last_frame
+        fine: list[Detection] = []
+        if frame is not None and frame.image is not None:
+            fine = await self._fine_scan(target)
+        detections = (
+            merge_detections(list(self.scene.detections) + list(fine))
+            if fine
+            else list(self.scene.detections)
+        )
         matches: list[Detection] = []
-        for detection in self.scene.detections:
+        for detection in detections:
             detected = canonical_object(detection.label) or detection.label
             spoken = canonical_object(speakable(detection.label)) or speakable(
                 detection.label
             )
             if canonical in {detected, spoken}:
                 matches.append(detection)
+        uncertain = False
+        if matches and frame is not None and self.clip.available():
+            verified_matches: list[Detection] = []
+            for detection in matches:
+                if detection.score < self.UNCERTAIN_SCORE:
+                    verified, certain = await self._detection_check(
+                        target, detection, frame
+                    )
+                    if not verified:
+                        continue
+                    if not certain:
+                        uncertain = True
+                    verified_matches.append(detection)
+                else:
+                    verified_matches.append(detection)
+            matches = verified_matches
+        else:
+            uncertain = any(
+                detection.score < self.UNCERTAIN_SCORE
+                for detection in matches
+            )
         if not matches:
+            if fine:
+                return (
+                    f"I don't see any {plural} from here, even after a zoomed "
+                    "scan. Try panning slowly or steadying the camera rather "
+                    "than moving closer."
+                )
             return f"I don't see any {plural}."
         count = len(matches)
-        uncertain = any(
-            detection.score < self.UNCERTAIN_SCORE for detection in matches
-        )
         word = noun if count == 1 else plural
         if uncertain:
             return f"I am not sure, but it could be {count} {word}."
@@ -2461,9 +2742,14 @@ class Assistant:
         count = len(people)
         if count == 0:
             return "No, it does not look crowded: I don't see anyone."
-        uncertain = any(
-            detection.score < self.UNCERTAIN_SCORE for detection in people
+        confident = sum(
+            1
+            for detection in people
+            if detection.score >= self.UNCERTAIN_SCORE
         )
+        # One marginal person in a clearly populated/mostly-confident frame
+        # should not make the whole crowd answer sound unsure.
+        uncertain = confident == 0 or (count > 1 and confident * 2 < count)
         word = "person" if count == 1 else "people"
         if uncertain:
             return (
@@ -3039,19 +3325,29 @@ class Assistant:
         try:
             query = canonical_object(target) or target
             embedding = await asyncio.to_thread(self.clip.embed_text, query)
-            score = await asyncio.to_thread(
-                self.clip.score, frame.image, embedding
-            )
-            if score < (
+            cutoff = (
                 self.settings.clip_threshold
                 if threshold is None
                 else threshold
-            ):
-                return None
-            position, _ = await asyncio.to_thread(
-                self.clip.best_strip, frame.image, embedding
             )
-            return position, score
+            score = await asyncio.to_thread(
+                self.clip.score, frame.image, embedding
+            )
+            if score >= cutoff:
+                position, _ = await asyncio.to_thread(
+                    self.clip.best_strip, frame.image, embedding
+                )
+                return position, score
+            # Whole-frame CLIP downsizes and center-crops, so a small or
+            # off-centre object can score low there but high in a zoomed tile.
+            best_tile = getattr(self.clip, "best_tile", None)
+            if callable(best_tile):
+                position, tile_score = await asyncio.to_thread(
+                    best_tile, frame.image, embedding
+                )
+                if tile_score >= cutoff:
+                    return position, tile_score
+            return None
         except Exception:
             traceback.print_exc()
             return None
@@ -3123,6 +3419,22 @@ class Assistant:
             )
             if not verified:
                 detection = None
+        fine_attempted = False
+        if (
+            detection is None
+            and target
+            and frame is not None
+            and self._supports_fine_scan()
+        ):
+            fine_attempted = True
+            fine = await self._fine_scan(target)
+            candidate = self._match_in(fine, target) if fine else None
+            if candidate is not None:
+                verified, certain = await self._detection_check(
+                    target, candidate, frame
+                )
+                if verified:
+                    detection = candidate
         if detection is None and target and frame is not None:
             clip_hit = await self._clip_position(target)
             if clip_hit is not None:
@@ -3169,7 +3481,13 @@ class Assistant:
             addition = (
                 " I see " + " and ".join(seen) + "." if seen else ""
             )
-            return f"I don't see {missing} in front of me.{addition}"
+            reply = f"I don't see {missing} in front of me.{addition}"
+            if fine_attempted:
+                reply += (
+                    " Try panning slowly or steadying the camera rather than "
+                    "moving closer."
+                )
+            return reply
 
         label = speakable(detection.label)
         distance = self._distance_of(detection, frame)
@@ -3421,6 +3739,20 @@ class Assistant:
             "themselves",
         }:
             target = "person"
+        spoken = normalize(asked)
+        room_identity = (
+            full_frame
+            and not asks_place_contents(asked)
+            and (
+                asks_room_identity(asked)
+                or any(phrase in spoken for phrase in ROOM_PHRASES)
+            )
+        )
+        if room_identity:
+            target = None
+            room = await self._room_match()
+            if room is not None and room.confident:
+                return f"This looks like {room.label}."
         if referent is not None and not full_frame:
             detection = self._detection_for_referent(referent, target)
             if detection is None:
@@ -3438,6 +3770,17 @@ class Assistant:
             )
             if not verified:
                 detection = None
+        if detection is None and target and not full_frame:
+            fine = await self._fine_scan(target)
+            candidate = self._match_in(fine, target) if fine else None
+            if candidate is not None:
+                verified, detection_certain = await self._detection_check(
+                    target, candidate, frame
+                )
+                if verified:
+                    detection = candidate
+                else:
+                    detection_certain = True
         clip_position: str | None = None
         clip_score = 0.0
         if (
@@ -3476,15 +3819,47 @@ class Assistant:
             if target
             else "Describe what you see in one short sentence."
         )
+        room_context = None
+        detector_scene = ""
+        if asks_place_contents(asked):
+            detector_scene = self._scene_context()
+            fine = await self._fine_scan()
+            if fine:
+                merged = merge_detections(
+                    list(self.scene.detections) + list(fine)
+                )
+                detector_scene = self._scene_context(merged)
+            if (
+                asks_room_contents(asked)
+                or room_kind_from_phrase(asked) is not None
+            ):
+                room_context = await self._room_match()
+            question = (
+                f"{question} Describe the main objects visible in the scene "
+                "in one or two complete sentences, saying what they are and "
+                "where they are. Do not reply with a bare comma-separated "
+                "list, and do not describe the room style."
+            )
+            if room_context is not None and room_context.confident:
+                question = (
+                    f"{question} Room context: this is {room_context.label}. "
+                    "List the visible objects or fixtures for this room."
+                )
+            if detector_scene:
+                question = f"{question} Detector context: {detector_scene}."
         question = self._with_memory_context(question)
-        if full_frame and any(
-            phrase in question.lower()
-            for phrase in ("room", "place", "where am i", "where are we")
+        if (
+            full_frame
+            and not asks_place_contents(asked)
+            and any(
+                phrase in question.lower()
+                for phrase in ("room", "place", "where am i", "where are we")
+            )
         ):
             question = (
                 "Describe this room or place, not the people. In one short "
-                "sentence, say what kind of room or place it is, what is "
-                "around, and where the exits or signs are."
+                "sentence, name what kind of room or place it is, then at "
+                "most one or two key features; do not list every object."
             )
         if self.describer.name != "fake":
             # The VLM needs a few seconds on CPU; acknowledge the request so the
@@ -3537,6 +3912,20 @@ class Assistant:
                 self._template_description(detection, frame)
                 if detection
                 else NO_MODEL_TEXT
+            )
+        if (
+            answer
+            and room_context is not None
+            and room_context.confident
+            and self._room_answer_conflicts(answer, room_context)
+        ):
+            fallback = f"This looks like {room_context.label}."
+            if detector_scene:
+                fallback += f" I can see {detector_scene}."
+            answer = fallback
+            print(
+                f"[room] corrected conflicting VLM room answer -> {answer!r}",
+                flush=True,
             )
         uncertain = (
             (detection is not None and not detection_certain)
@@ -3613,19 +4002,7 @@ class Assistant:
 
     def _match(self, target: str) -> Detection | None:
         """Fuzzy label match against the current frame (with everyday aliases)."""
-        wanted = canonical_target(target)
-        best: Detection | None = None
-        best_score = 0.0
-        for detection in self.scene.detections:
-            score = max(
-                SequenceMatcher(None, detection.label, wanted).ratio(),
-                SequenceMatcher(None, speakable(detection.label), wanted).ratio(),
-            )
-            if wanted in detection.label or detection.label in wanted:
-                score = max(score, 0.9)
-            if score > best_score:
-                best_score, best = score, detection
-        return best if best_score >= 0.6 else None
+        return self._match_in(self.scene.detections, target)
 
     def _cancel_search(self) -> None:
         self._search_generation += 1
@@ -3646,11 +4023,33 @@ class Assistant:
         clip_attempted = False
         clip_hits = 0
         last_clip_try = 0.0
+        last_fine_try = 0.0
 
         while time.monotonic() < deadline:
             if generation != self._search_generation:
                 return
+            frame = self.last_frame
             detection = self._match(target)
+            if (
+                detection is None
+                and frame is not None
+                and frame.image is not None
+                and self._supports_fine_scan()
+                and not self._describe_active
+                and time.monotonic() - last_fine_try >= 0.5
+            ):
+                last_fine_try = time.monotonic()
+                fine = await self._fine_scan(target)
+                candidate = self._match_in(fine, target) if fine else None
+                if candidate is not None:
+                    verified, _certain = await self._detection_check(
+                        target, candidate, frame
+                    )
+                    if verified:
+                        found = candidate
+                        hits = self.SEARCH_HITS
+            if found is not None and hits >= self.SEARCH_HITS:
+                break
             if detection is not None:
                 hits += 1
                 found = detection
@@ -3660,7 +4059,6 @@ class Assistant:
                 hits = 0
                 found = None
 
-            frame = self.last_frame
             if found is None and not clip_attempted and self.clip.available():
                 clip_attempted = True
                 try:
@@ -3679,11 +4077,20 @@ class Assistant:
             ):
                 last_clip_try = time.monotonic()
                 try:
+                    tile_position: str | None = None
                     self._describe_active = True
                     try:
                         score = await asyncio.to_thread(
                             self.clip.score, frame.image, clip_embedding
                         )
+                        if score < self.settings.clip_threshold:
+                            best_tile = getattr(self.clip, "best_tile", None)
+                            if callable(best_tile):
+                                tile_position, tile_score = await asyncio.to_thread(
+                                    best_tile, frame.image, clip_embedding
+                                )
+                                if tile_score >= self.settings.clip_threshold:
+                                    score = tile_score
                     finally:
                         self._describe_active = False
                     if score >= self.settings.clip_threshold:
@@ -3691,9 +4098,14 @@ class Assistant:
                         if clip_hits >= self.SEARCH_HITS:
                             self._describe_active = True
                             try:
-                                found_position, _ = await asyncio.to_thread(
-                                    self.clip.best_strip, frame.image, clip_embedding
-                                )
+                                if tile_position is not None:
+                                    found_position = tile_position
+                                else:
+                                    found_position, _ = await asyncio.to_thread(
+                                        self.clip.best_strip,
+                                        frame.image,
+                                        clip_embedding,
+                                    )
                             finally:
                                 self._describe_active = False
                             break

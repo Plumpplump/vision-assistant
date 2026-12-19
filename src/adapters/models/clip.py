@@ -292,3 +292,59 @@ class ClipSearch:
             if value > best_score:
                 best_position, best_score = position, value
         return best_position, best_score
+
+    def best_tile(
+        self,
+        image: np.ndarray,
+        text_embedding: np.ndarray,
+        grid: tuple[int, int] | None = None,
+        overlap: float = 0.2,
+    ) -> tuple[str, float]:
+        """Score overlapping zoomed tiles for small/far open-vocabulary objects.
+
+        The whole-frame pass downsizes a 640x360 view and center-crops it, so a
+        small cup or keys at the table edge can vanish. Tiles are closer to
+        square and each is resized to 256 before CLIP's center crop, making the
+        object several times larger. Returns (left/ahead/right, best score).
+        """
+        height, width = image.shape[:2]
+        if width >= height:
+            default_grid = (3, 2) if width / max(1, height) >= 1.15 else (2, 2)
+        else:
+            default_grid = (2, 3) if height / max(1, width) >= 1.15 else (2, 2)
+        columns, rows = grid or default_grid
+        columns, rows = max(1, int(columns)), max(1, int(rows))
+        overlap = max(0.0, min(0.45, float(overlap)))
+
+        def spans(length: int, count: int) -> list[tuple[int, int]]:
+            if count <= 1 or length <= 1:
+                return [(0, max(0, length))]
+            denominator = count - (count - 1) * overlap
+            tile = int(round(length / denominator)) if denominator > 0 else length
+            tile = max(1, min(length, tile))
+            max_start = length - tile
+            return [
+                (
+                    int(round(index * max_start / (count - 1))),
+                    int(round(index * max_start / (count - 1))) + tile,
+                )
+                for index in range(count)
+            ]
+
+        best_position, best_score = "ahead", -1.0
+        for y0, y1 in spans(height, rows):
+            for x0, x1 in spans(width, columns):
+                crop = image[y0:y1, x0:x1]
+                if crop.size == 0:
+                    continue
+                value = self.score(crop, text_embedding)
+                if value > best_score:
+                    center_x = (x0 + x1) / 2.0
+                    if center_x < width / 3.0:
+                        position = "left"
+                    elif center_x > 2.0 * width / 3.0:
+                        position = "right"
+                    else:
+                        position = "ahead"
+                    best_position, best_score = position, value
+        return best_position, best_score

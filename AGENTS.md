@@ -44,14 +44,14 @@ is the model/module inventory (keep it current when models change).
 src/domain/      pure python: types, distance bands, HazardMonitor, scene text,
                  intent rules, Settings, lexicon (home/office/street/transit
                  words + CLIP prompts), conversation memory, sign/place
-                 reasoning, OCR parsing (floors, dates, prices, routes),
-                 ASR transit-word repair, harness schema. No flet, numpy, cv2
-                 or onnx imports.
+                 reasoning, room vocabulary/prompts (rooms.py), OCR parsing
+                 (floors, dates, prices, routes), ASR transit-word repair,
+                 harness schema. No flet, numpy, cv2 or onnx imports.
 src/adapters/    I/O: capture/ (OpenCV/flet-camera), detection/ (YOLO26n ONNX
                  + tracker + OpenCV sign shapes), speech/ (Parakeet, VAD,
                  Paradee TTS, earcons, g2p, vocab), models/ (SmolVLM2 registry,
-                 MobileCLIP2-S2, gallery), ocr/ (PP-OCRv6-small), depth/,
-                 segmentation/, traffic_light/, pose/, sensors/, paths.py
+                 MobileCLIP2-S2, gallery, RoomClassifier), ocr/ (PP-OCRv6-small),
+                 depth/, segmentation/, traffic_light/, pose/, sensors/, paths.py
 src/app/         Assistant: perception loop, alert policy, intents, settings.
                  Flet-free; audio arrives through the `Speaker` port.
                  harness.py is the bounded sign/place model loop.
@@ -81,21 +81,44 @@ Rules that matter:
   (e.g. `kind="count"`) without replacing the current "it" referent. Count
   results are injected into later VLM describe/reason prompts via
   `_with_memory_context` ("Previously counted: There are 2 cups. Detector
-  context: ...") so different models stay consistent. Remember a `Referent`
-  after every locate/describe/activity/reason/sign/place answer; do not
-  resolve pronouns to the largest box directly.
+  context: ...") so different models stay consistent. `remember_query()` /
+  `last_query()` store the noun the user asked about even when locate/check
+  found nothing, so a bare follow-up "How many?" / "Count them" resolves via
+  `count_referent()` to the freshest query/count/object noun. Remember a
+  `Referent` after every locate/describe/activity/reason/sign/place answer; do
+  not resolve pronouns to the largest box directly.
 - `domain/asr_repair.repair_transcript` corrects transit mishearings
   (`acid`/`essay`/`asset` -> `exit`, `bust stop` -> `bus stop`) and then runs
   `domain/hotwords.py` (`repair_hotwords`) before intent parsing. Hotword
-  repair leaves already-valid intents alone, applies a small phrase table and
+  repair leaves already-valid intents alone, applies the phrase table and
   one-edit (Damerau-Levenshtein) repair of domain words gated by intent parse
-  success (e.g. `lable` -> `label`, `behine` -> `behind`), and for transcripts
-  <= 18 words extracts a recognised command clause from noisy multi-clause ASR
-  ("What is hearing is nine of them. What's behind me? What's behind me?" ->
-  "What's behind me"). Transcripts longer than 18 words are never shortened,
-  so background conversation is still ignored. `Settings.asr_repair`
-  ("Correct misheard words and commands") switches both off; keep the
-  correction deterministic and offline.
+  success (e.g. `lable` -> `label`, `behine` -> `behind`, `kitchin` ->
+  `kitchen`, `cealing` -> `ceiling`, `buck` -> `book`, `what do you sea?` ->
+  `what do you see?`), guards against singular/plural-only rewrites (`exits`
+  stays plural), repairs dropped/clipped lead-ins (`many cups` -> `how many
+  cups`, `see the cups now` -> `can you see the cups now`, `you see ...` ->
+  `do you see ...`), and for transcripts <= 18 words extracts a recognised
+  command clause from noisy multi-clause ASR ("What is hearing is nine of them.
+  What's behind me? What's behind me?" -> "What's behind me"). Transcripts
+  longer than 18 words are never shortened, so background conversation is
+  still ignored. `Settings.asr_repair` ("Correct misheard words and commands")
+  switches both off; keep the correction deterministic and offline.
+- **Small/far objects:** `YoloDetector.detect_tiled()` runs overlapping
+  zoomed tiles (auto 3×2 landscape / 2×3 portrait, each letterboxed to 640),
+  maps boxes back to frame pixels and merges them with class-wise NMS +
+  containment suppression (`merge_detections`). It is request-time only
+  (`Assistant._fine_scan`, fine confidence = `confidence * 0.65`, freezes the
+  perception loop via `_describe_active`) for locate/check/describe/scene/
+  find/count/object-list contexts, never every perception tick. A whole-frame
+  YOLO miss or CLIP whole-frame low score falls back to tiled detection or
+  `ClipSearch.best_tile()` before saying "I don't see"; if still missing, the
+  reply suggests panning/steadying the camera rather than moving closer.
+- **Counting:** `Intent.COUNT` handles "how many X", bare "How many?" / "How
+  many are there?", "Count them", "Count the cups" and "Count how many cups";
+  bare count resolves the target from `ConversationMemory.count_referent()`
+  (last queried noun even if missing). `_describe_count` is async: it runs
+  `_fine_scan`, merges scene + tiled detections without double counting,
+  verifies low-confidence boxes with CLIP when present, and hedges otherwise.
 - Never run ONNX inference or TTS on the Flet event loop: use
   `asyncio.to_thread` (the perception loop and `FletSpeaker` do).
 - A capture thread never touches Flet controls; the UI pulls `source.latest()`.
@@ -236,9 +259,10 @@ Rules that matter:
 - Bus-stop claims are guarded by the same gallery: `_handle_place()` compares
   the frame with `sample_photos/bus` (`bus_stop`) and `sample_photos/Lamps`
   (`lamp`) embeddings. A strong lamp score rejects "Yes, bus stop" with
-  "That looks like a street lamp, not a bus stop." Regenerate the gallery with
-  `tools/build_reference_gallery.py`; source photos are not bundled, only the
-  embeddings. See `docs/cityscape-and-references.md`.
+  "That looks like a street lamp, not a bus stop." The gallery also has
+  `sample_photos/Toilet` (`toilet`) embeddings for `RoomClassifier`. Regenerate
+  the gallery with `tools/build_reference_gallery.py`; source photos are not
+  bundled, only the embeddings. See `docs/cityscape-and-references.md`.
 - Heading is `domain/heading.py`: tilt-compensated magnetometer + accelerometer,
   Hong Kong declination (`nav_declination_deg`) and a Settings compass offset
   (`nav_heading_offset_deg`). The UI subscribes to `ft.Magnetometer` and
@@ -298,11 +322,26 @@ Rules that matter:
   VLM output: exit letter, English destination (prefer the Latin half of a
   bilingual sign for the English TTS voice), direction, station and route are
   typed fields. Keep a spoken answer under ~18 words.
-- Room/place questions (“what is this place”, “where am i”, “describe this
-  room”, “what is in this room”) are `Intent.DESCRIBE` with no target, so they
-  describe the whole frame with the VLM. Keep them out of
-  `PLACE_PHRASES`/`SIGN_LOCATE_PREFIXES`; otherwise an ordinary room is sent to
-  the MTR harness and fails with “I don't see an MTR sign”.
+- Room/place questions (“what is this place”, “where am i”, “what room am i
+  in”, “what kind of room is this”, “what is this location”, “describe this
+  room”) are `Intent.DESCRIBE` with no target and must stay out of
+  `PLACE_PHRASES`/`SIGN_LOCATE_PREFIXES`. `domain/rooms.py` owns the room
+  vocabulary/aliases/prompts; `Assistant._room_match()` calls
+  `adapters/models/rooms.py` (`RoomClassifier`: MobileCLIP2-S2 text prompts
+  for 15 room kinds + reference-gallery evidence, including
+  `sample_photos/Toilet` kind `toilet`). A confident room identity answers
+  directly “This looks like a toilet or bathroom.”, so SmolVLM2 cannot call a
+  toilet a kitchen. Whole-room content questions (`asks_room_contents`:
+  “what is inside?”, “what's in here?”, “what is in this room?”, “what is in
+  this place?”, “what objects are here?”) list objects with a full-frame VLM
+  prompt that includes the room context; if the VLM answer mentions a
+  conflicting room type, it is replaced with “This looks like <room>.” plus
+  detected objects. Strong outdoor gallery references suppress room guesses.
+  Yes/no room checks (“is this a kitchen?”, “am i in the bathroom?”) intercept
+  ⁣CHECK, and `is this a toilet/bathroom?` is parsed as SIGN for legacy sign
+  tests but intercepted as a room check unless the wording says “sign”.
+  Keep room identity/content and room-check paths distinct from the MTR sign
+  harness.
 - The sign harness must abstain, not guess. A VLM answer containing
   `not clearly visible` / `can't see` / `can't read` (with no concrete field)
   becomes `SignReading(visible=False)`; `ModelHarness._clip_supports` rejects
@@ -343,29 +382,30 @@ Rules that matter:
 - `suppress_noise` is off in the recorder configuration: the plugin warns it can
   lower the voice, and our high-pass handles the rumble. `auto_gain` and
   `cancel_echo` stay on.
-- Wake word: `Settings.wake_word` defaults to **"hey vision"** but the
-  always-on wake loop is off until `Settings.wake_enabled` is turned on;
-  aliases and the tolerant matcher live in `domain/intents.py` (`WAKE_ALIASES`,
+- Wake word: `Settings.wake_word` defaults to **"hey vision"** and is optional
+  because `hands_free=True`; aliases and the tolerant matcher live in `domain/intents.py` (`WAKE_ALIASES`,
   `strip_wake_word`). It matches anywhere in the utterance, accepts a name-first
   form ("vision, what is in front of me"), and tolerates one edit per word
   ("visions", "vison") plus mangled greetings ("day vision", "a vision").
   Clipped/inserted names ("hey shin", "hey sion", "hey revision") are accepted
   next to a greeting or at the start, but incidental uses ("I hurt my shin",
   "television is on") are not.
-- **Always-on listening is off by default** (`Settings.wake_enabled = False`)
-  and path alerts are off by default (`Settings.alerts_enabled = False`). The
-  Settings switch is labelled "Wake up (always listen for speech)".
-  `Settings.hands_free = True` controls whether the loop answers commands
-  without the wake phrase once listening is on. Voice/typed toggles:
+- **Always-on listening is on by default and hands-free**
+  (`Settings.wake_enabled = True`, `Settings.hands_free = True`): no wake
+  phrase is required, so questions after the greeting are answered directly.
+  `Settings.alerts_enabled` remains off by default. The Settings switch is
+  labelled "Wake up (always listen for speech)". Voice/typed toggles:
   `Intent.ALARM` ("alarm on/off", "turn on/off alarm", "enable/disable
   alerts") and `Intent.WAKE` ("wake up on/off", "turn on/off wake up", "wake
   word/phrase on/off", "always listen on/off"); status questions
   `Intent.ALARM_STATUS` / `Intent.WAKE_STATUS` ("is alarm on/off?", "is wake
   up on/off?") answer yes/no and never change state. These toggles are in
   `HANDS_FREE_INTENTS`. When `wake_enabled = False`, Talk/shake/typing still
-  work; saying "wake up on" requires Talk or typing unless listening is already
-  on. Unknown speech is ignored. Control commands (STOP/MUTE/HELP) stay behind
-  the wake phrase or the follow-up window so background TV cannot mute alerts. A bare hands-free command
+  work; re-enable with Talk/typed/Settings "wake up on". `SETTINGS_VERSION=2`
+  migrates old files that saved `wake_enabled: false` from the silent default
+  back to listening once. Unknown speech is ignored. Control commands
+  (STOP/MUTE/HELP) stay behind the wake phrase or the follow-up window so
+  background TV cannot mute alerts. A bare hands-free command
   longer than `HANDS_FREE_MAX_WORDS` (18) is ignored: a long conversation that
   happens to contain “what is this place” must not answer the TV. Wake capture
   is capped at `WAKE_MAX_SECONDS` (8 s) and ends after
@@ -490,6 +530,23 @@ Rules that matter:
   object to the describer. It never runs with the `fake` describer, so tests and
   model-less installs keep the "didn't catch that" reply. Keep the question
   short and the answer one sentence; small VLMs ramble otherwise.
+- Place-content questions (`asks_place_contents`: "what are in the kitchen?",
+  "what objects are there in the kitchen?", "what objects are here?",
+  "can we see any objects here?", "what objects are on this table?",
+  "what are these/those?", "what are all the visible objects?",
+  "what can you see in the kitchen?", "name/list the things in the kitchen",
+  "what's inside the fridge?") parse
+  as full-frame `DESCRIBE` with a two-complete-sentence "describe the main
+  objects" prompt (no bare comma list; bare lists are converted to "I can see
+  X, Y and Z.") + detector context (never overridden by the room-description
+  prompt); adding "tell me/do you know/what do you see on/in ..." variants;
+  `ON_PLACE_QUESTION` catches "what on the table?"/"what are on the table?" as
+  REASON; hotword repair fixes "what are the table" -> "what is on the table";
+  they are
+  guarded against stealing "what is in front of me"/"around me" (SCENE) and
+  "what is on the table/label" (REASON/READ). `Intent.SCENE` with no detector
+  items falls back to the VLM for "what do you see?" when a real describer is
+  present.
 - Additional intents: `Intent.COUNT` ("how many people/cups are there?"),
   `Intent.TIME` ("what time is it?"), `Intent.BRIGHTNESS` ("is it
   bright/dark/dim here?" from frame luminance) and `Intent.CROWD` ("is it
@@ -500,7 +557,11 @@ Rules that matter:
   boxes (< `Assistant.UNCERTAIN_SCORE = 0.60`) are answered with "I am not
   sure" / "It could be..." in locate, describe, count, crowd and scene
   summaries; CLIP verification distinguishes a confirmed low box from a
-  marginal one.
+  marginal one. Do not blanket-hedge a whole answer for one marginal extra
+  box: scene summaries use `_primary_scene_certain` (only the main/largest
+  item gates "I am not sure", with CLIP confirmation when its YOLO score is
+  low) and crowd answers hedge only when no person is confident or the
+  majority are marginal.
 - "What is X like?" / "what's X like?" is `Intent.DESCRIBE` (`_parse_like` in
   `domain/intents.py`), including "what is he like?" -> person crop (centred
   person first) and object targets -> CLIP/VLM full-frame fallback. `Describe
@@ -517,6 +578,9 @@ Rules that matter:
   198 MB fp16, 256×256 input, 512-d embeddings). It is loaded lazily, embeds
   the query once (cached, padded with id 0 to 77 tokens per `model_config`),
   then scores frames; a hit gets localised by scoring left/centre/right strips.
+  When the whole-frame score is below threshold, `ClipSearch.best_tile()`
+  scores zoomed overlapping tiles (`Assistant._clip_position` / `_run_search`)
+  so small or off-centre objects are not lost to the center crop.
   Threshold default **0.22**; S2 scores on real photos: green pedestrian light
   0.39 vs red 0.32, lamp photo street-lamp 0.30 vs bus-stop 0.21, bus-stop
   photo bus-stop 0.33 vs lamp 0.20. Image encoding is ~60–80 ms on this CPU.
@@ -593,10 +657,11 @@ Rules that matter:
   below 3 m, whole metres above.
 
 ## Testing notes
-- 879 unit tests, no camera or audio device required.
+- 1014 unit tests, no camera or audio device required.
 - Reading/reasoning coverage: `tests/test_reading.py` (new intent set, OCR
   parsers, real PP-OCRv6-small read of an MTR exit photo, YOLO26n name/labels,
-  OCR-first assistant reply, VLM fallback, cautious reasoning prompt);
+  OCR-first assistant reply, VLM fallback, cautious reasoning prompt, room
+  identity/content/check prompts and conflicting-room guard);
   `tests/test_vlm.py` (SmolVLM2 prompt template, preprocessing, cleaning,
   legacy Qwen setting migration).
 - Sign/place coverage: `tests/test_signs.py` (parsing, concise answers, HSV
@@ -615,8 +680,9 @@ Rules that matter:
   covers window buffering, the rule classifier and the TinyHAR unavailable
   fallback; `tests/test_ocr.py` covers floor-label parsing and degraded OCR;
   `tests/test_reading.py` exercises the real PP-OCRv6-small bundle when present.
-  `tests/test_gallery.py` covers city/lamp/bus reference matching; the bus-stop
-  guard is tested with a fake gallery so it stays fast.
+  `tests/test_gallery.py` covers city/lamp/bus/promenade reference matching and
+  the toilet room classifier (reference + text-prompt paths, outdoor negative);
+  the bus-stop guard is tested with a fake gallery so it stays fast.
 - Navigation graph provenance: `src/assets/navigation/hk_central.json` is
   generated by `tools/build_osm_graph.py` from an OSM extract (© OpenStreetMap
   contributors, ODbL 1.0). Regenerate it with the queries in

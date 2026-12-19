@@ -87,6 +87,31 @@ def test_non_primary_count_does_not_replace_the_last_referent():
     assert memory.last("count").detail == "There are 2 cups."
 
 
+def test_query_is_remembered_without_replacing_it():
+    memory = ConversationMemory()
+    memory.remember(Referent(kind="object", label="chair", at=1.0))
+    memory.remember_query("cups", now=2.0)
+    assert memory.last_query(now=3.0).label == "cup"
+    assert memory.count_referent(now=3.0).label == "cup"
+    # "describe it" still points at the primary object, not the query target.
+    assert memory.resolve("it", now=3.0).label == "chair"
+    memory.clear()
+    assert memory.last_query(now=3.0) is None
+
+
+def test_count_referent_prefers_the_most_recent_noun():
+    memory = ConversationMemory()
+    memory.remember_query("cup", now=1.0)
+    memory.remember(Referent(kind="object", label="bottle", at=2.0), now=2.0)
+    assert memory.count_referent(now=3.0).label == "bottle"
+    memory.remember(
+        Referent(kind="count", label="cup", detail="There are 2 cups."),
+        now=4.0,
+        primary=False,
+    )
+    assert memory.count_referent(now=4.0).label == "cup"
+
+
 def test_stale_referents_are_forgotten():
     memory = ConversationMemory(max_age=10.0)
     memory.observe([item("cup", 0.1)])

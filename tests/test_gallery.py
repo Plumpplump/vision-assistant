@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from adapters.models.gallery import ReferenceGallery
+from adapters.models.rooms import RoomClassifier
 
 ROOT = Path(__file__).resolve().parents[1]
 GALLERY = ROOT / "src" / "assets" / "vision"
@@ -21,10 +22,11 @@ PROMENADE_PHOTO = (
     / "Ocean Promenade"
     / "Avenue-Stars-5.renditionimage.900.900.jpeg"
 )
+TOILET_PHOTO = ROOT / "sample_photos" / "Toilet" / "images.jpeg"
 
 gallery = ReferenceGallery(GALLERY)
 pytestmark = pytest.mark.skipif(
-    not gallery.available() or not CITY_PHOTO.is_file(),
+    not gallery.available() or not CITY_PHOTO.is_file() or not TOILET_PHOTO.is_file(),
     reason=gallery.error or "reference photos missing",
 )
 
@@ -71,3 +73,23 @@ def test_lamp_and_bus_references_are_separated(clip_search):
     lamp_match = gallery.best(image(BUS_PHOTO), clip_search, kind="lamp", min_score=0.5)
     assert bus_match is not None
     assert bus_match.score > (lamp_match.score if lamp_match else 0.0)
+
+
+def test_toilet_reference_is_classified_as_toilet(clip_search):
+    match = RoomClassifier().classify(image(TOILET_PHOTO), clip_search, gallery)
+    assert match is not None
+    assert match.confident
+    assert match.kind == "toilet"
+    assert match.source == "reference"
+
+
+def test_toilet_text_prompts_also_recognise_a_toilet(clip_search):
+    match = RoomClassifier().classify(image(TOILET_PHOTO), clip_search, None)
+    assert match is not None
+    assert match.confident
+    assert match.kind == "toilet"
+
+
+def test_outdoor_city_photo_is_not_confidently_classified_as_a_room(clip_search):
+    match = RoomClassifier().classify(image(CITY_PHOTO), clip_search, gallery)
+    assert match is None or not match.confident

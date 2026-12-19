@@ -38,6 +38,9 @@ CONFUSIONS: dict[str, tuple[str, ...]] = {
         "eggs it",
         "exit's",
         "excite",
+        "exsit",
+        "exsid",
+        "eggsit",
     ),
     "entrance": (
         "in trance",
@@ -57,20 +60,21 @@ CONFUSIONS: dict[str, tuple[str, ...]] = {
     "mtr": (
         "m t r",
         "em tee are",
+        "em t r",
         "empty are",
         "empty r",
         "m tr",
         "amt r",
     ),
-    "station": ("station's",),
-    "platform": ("plat form", "flat form"),
-    "direction": ("direct shun", "direc shun"),
+    "station": ("station's", "stashion", "stashun"),
+    "platform": ("plat form", "flat form", "platfom", "platform's"),
+    "direction": ("direct shun", "direc shun", "direckshun"),
     "sign": ("sigh", "signed", "sine", "singe"),
-    "turnstile": ("turn style", "turn steal"),
+    "turnstile": ("turn style", "turn steal", "turn stile"),
     "escalator": ("escape later", "escalater"),
     "concourse": ("con course", "con-course"),
-    "ticket": ("ticked",),
-    "toilet": ("toy let",),
+    "ticket": ("ticked", "ticket's"),
+    "toilet": ("toy let", "toyalet"),
 }
 
 # Words that must never be rewritten: they are real answers in this app, or

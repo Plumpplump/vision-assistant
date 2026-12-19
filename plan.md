@@ -16,7 +16,7 @@ primary mobility device**; the cane, guide dog or human guide remains primary.
 
 | Phase | State |
 | --- | --- |
-| P0 skeleton — domain/adapters/app/ui boundaries, tests | **done** (879 unit tests) |
+| P0 skeleton — domain/adapters/app/ui boundaries, tests | **done** (1014 unit tests) |
 | P1 say the scene — OpenCV camera, YOLO26n, tracker, Paradee TTS | **done** |
 | P2 reflex loop — corridor filter, metric distance bands, soft chimes, haptics | **done** |
 | P3 ask — VAD + Parakeet ASR | **desktop push-to-talk + hands-free + "Hey Vision" transcript wake wired**; acoustic KWS not wired |
@@ -55,6 +55,31 @@ Completed in this pass:
   bundles and exact byte checks, rebuilt the reference gallery with S2,
   updated docs/model inventory, added semantic labels/tooltips to UI controls,
   removed stale egg-info/pycache and updated pyproject (`rapidocr>=3.10`).
+
+### Update 2026-12-19 (small objects, counting, ASR repair)
+
+- **Small/far objects:** YOLO26n gains a request-time overlapping-tile
+  detector (`detect_tiled`) and MobileCLIP2-S2 gains `best_tile()`; locate,
+  check, find, describe, scene, count and object-list questions fall back to
+  the zoomed pass instead of requiring the user to move closer. Missing-object
+  replies suggest panning/steadying the camera, not approaching.
+- **Counting:** bare follow-ups (“How many?”, “Count them”, “Count how many
+  cups”), `ConversationMemory.remember_query`/`count_referent`, async
+  `_describe_count` with tiled detections merged/deduped and CLIP verification
+  of low-confidence boxes.
+- **ASR repair database:** expanded observed mispronunciations and phrase
+  fixes (`what do you sea?`, `what are texts/jacks?`, `what is this buck?`,
+  `kitchin`/`cealing`/`countert`, `Many cups.`, `Can't how many?`,
+  `See the cups now.`), plus plural protection and observed noisy-transcript
+  command recovery.
+- **Room recognition:** `domain/rooms.py` + `adapters/models/rooms.py`
+  classify 15 room types with MobileCLIP2-S2 text prompts and the rebuilt
+  reference gallery (43 refs including `sample_photos/Toilet` toilet
+  anchors). “What is this place?”/“Where am I?” answer directly from a
+  confident room match; “What is inside?”/“What is in here?”/“What is in this
+  room?” list contents with room context and a conflicting-room guard;
+  “Is this a kitchen?”/“Am I in the bathroom?” perform room yes/no checks.
+  Strong outdoor references suppress room guesses.
 
 ### Remaining work (in priority order)
 
@@ -225,7 +250,7 @@ and buzzers are rejected. `tools/audition_alerts.py` renders every cue to WAV.
 
 Implemented: **"Hey Vision"** via VAD-segmented transcripts, wake-only earcon,
 8 s command window, 6 s follow-up, shake-to-talk and Talk button as non-voice
-paths, startup greeting once detector/TTS/ASR are loaded ("Hi, Vision Assistance is ready."). Always-on wake listening and path alerts default **off**; "alarm on/off", "turn on/off alarm", "wake up on/off", "turn on/off wake up" toggle them and "is alarm/wake up on/off?" returns yes/no. Alert chime ducks to 12 % while the user
+paths, startup greeting once detector/TTS/ASR are loaded ("Hi, Vision Assistance is ready."). Always-on hands-free listening is **on** by default (no wake phrase required); path alerts default **off**. "alarm on/off", "turn on/off alarm", "wake up on/off", "turn on/off wake up" toggle them and "is alarm/wake up on/off?" returns yes/no; old settings with wake disabled migrate once. Alert chime ducks to 12 % while the user
 speaks. **Hands-free is default** for recognized commands; the nearby-voice
 gate rejects far voices; unknown speech is ignored and control commands stay
 behind wake/follow-up. Target: openWakeWord (Apache-2.0, ONNX) with a 2 s

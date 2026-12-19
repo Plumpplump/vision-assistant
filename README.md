@@ -31,14 +31,15 @@ The design principle is **sound only when it helps**:
   stereo balance encodes direction, and pitch encodes height.
 - Spoken answers are only used when the user asks. A soft earcon acknowledges
   the request while a model thinks.
-- **Always-on listening is off by default** (`wake_enabled = False`); path
-  alerts are also off by default (`alerts_enabled = False`). Turn them on from
-  Settings, by tapping the speaker button, or with voice/typed commands:
-  **“alarm on/off”**, **“turn on/off alarm”**, **“wake up on/off”**,
-  **“turn on/off wake up”**. Ask **“is alarm on/off?”** or **“is wake up
-  on/off?”** for a yes/no status answer. When wake listening is on, recognised
-  commands are hands-free and background chatter is ignored by a nearby-voice
-  gate; the Talk button, shake-to-talk and typed commands always work.
+- **Always-on listening is on by default**, hands-free (no wake phrase
+  required): recognised commands are answered after the greeting, and
+  background chatter is ignored by a nearby-voice gate. Path alerts are off by
+  default. Toggle alerts or listening from Settings, by tapping the speaker
+  button, or with voice/typed commands: **“alarm on/off”**, **“turn on/off
+  alarm”**, **“wake up on/off”**, **“turn on/off wake up”**. Ask **“is alarm
+  on/off?”** or **“is wake up on/off?”** for a yes/no status answer. The Talk
+  button, shake-to-talk and typed commands always work, even when listening is
+  off.
 - For partial vision, Settings has a text-size slider and high contrast; every
   colour cue is also written out in words.
 
@@ -70,17 +71,18 @@ Say **“What is in front of me?”**, tap **Talk**, shake the phone, or type.
 
 | Question type | Examples | Fast path |
 | --- | --- | --- |
-| Scene | “What is in front of me?”, “Is anything blocking my way?” | YOLO26n + tracker |
-| Check / locate | “Is there a cup?”, “Where is my bag?”, “Where did my keys go?” | YOLO26n → MobileCLIP2-S2 open-vocabulary fallback → VLM crop |
-| Find | “I’m looking for my keys” | 12-second panning search with MobileCLIP2-S2 |
+| Scene | “What is in front of me?”, “Is anything blocking my way?” | YOLO26n + tracker + request-time zoomed tile scan for small/far objects |
+| Check / locate | “Is there a cup?”, “Where is my bag?”, “Where did my keys go?” | YOLO26n (whole frame + zoomed tiles) → MobileCLIP2-S2 open-vocabulary fallback (with tile scoring) → VLM crop |
+| Find | “I’m looking for my keys” | 12-second panning search with YOLO26n zoomed tiles + MobileCLIP2-S2 |
 | Describe / reason | “Describe it”, “What is this like?”, “What is he like?”, “What’s the bookshelf like?”, “Describe him”, “What colour is the cup?”, “Is this inside out?”, “Is the stove off?”, “Are the blinds open?”, “Which side is the front?”, “Is there a stain on this?”, “What is on the table?”, “What is this can?” | SmolVLM2-500M on the object/person crop or whole frame |
 | Read text (OCR first) | “Read this label”, “What does this mail say?”, “When does this expire?”, “What are the cooking instructions?”, “How much is this?”, “What is this receipt for?”, “What is the menu board?” , “What is this address?”, “What number is this bus?”, “Does this train go to Central?”, “What temperature is the thermostat set to?”, “Which cycle is the washing machine on?”, “What is wrong with the TV screen?” | PP-OCRv6-small text reader; SmolVLM2 only if no text was found |
 | Signs / places | “What does the sign say?”, “Where is exit B?”, “Which direction is this exit?”, “Is this a bus stop?”, “Which station is this?”, “What does that sign say?” | OpenCV sign shapes → MobileCLIP2-S2 classification → PP-OCRv6-small on the crop → SmolVLM2 only if fields are missing |
+| Rooms / place | “What is this place?”, “Where am I?”, “What room is this?”, “What is inside?”, “What is in here?”, “Is this a toilet?”, “Is this a kitchen?”, “Am I in the bathroom?” | MobileCLIP2-S2 room text prompts + local reference gallery (`sample_photos/Toilet` → toilet/bathroom anchor): confident room identity answered directly; contents use VLM with room context + conflicting-room guard; yes/no room checks |
 | Outdoor | “Is the walk signal on?”, “Are there any cars coming?”, “Where is the crosswalk?”, “Are there stairs here?”, “Is that a wet floor?”, “Is the sidewalk blocked?”, “Is this a one-way street?”, “Is this store open?”, “Is there an empty seat?” | Traffic-light CNN, depth model, track kinematics, segmentation, VLM reasoning with abstention |
-| Count / scene state | “How many people are there?”, “How many cups are there?”, “What time is it?”, “Is it bright/dark/dim here?”, “Is it crowded here?” | YOLO count (hedged when low confidence), system clock, frame luminance, person count |
+| Count / scene state | “How many people are there?”, “How many cups are there?”, “How many?”, “Count them”, “What time is it?”, “Is it bright/dark/dim here?”, “Is it crowded here?” | YOLO count with zoomed tile scan for small objects (hedged when low confidence), memory target for bare “How many?”, system clock, frame luminance, person count |
 | City / surface | “What city is this?”, “Is this a road or a promenade?” | local MobileCLIP2-S2 reference gallery + VLM/segmentation |
 | Navigation | “Take me to Central”, “Yes”, “How far?”, “Repeat”, “Stop” | OSM Central pedestrian graph + heading/barometer advice |
-| Social / home | “Who is in front of me?”, “What’s/Who’s nearby?”, “Describe/Tell me about him/her/it”, “What is he/she/it/they doing?”, “What is he/she/it holding?”, “How many people/cups are there?”, “What is on the desk/table/chair/something?”, “What colour is it?”, “What time is it?”, “Is it bright/dark/dim here?”, “Is it crowded here?”, “Where is the seat?”, “Is the door open/closed?”, “Is the floor clean?”, “Are there any spills on the floor?”, “What does this map say?”, “Is this path/road clear?” | YOLO counts, frame luminance, system clock, person crop + SmolVLM2, OCR map reading, depth ground check; low-confidence detections are hedged with “I am not sure” / “It could be…” |
+| Social / home | “Who is in front of me?”, “What’s/Who’s nearby?”, “Describe/Tell me about him/her/it”, “What is he/she/it/they doing?”, “What is he/she/it holding?”, “How many people/cups are there?”, “How many?” / “Count them” (follow the last object asked about), “What is on the desk/table/chair/something?”, “What colour is it?”, “What time is it?”, “Is it bright/dark/dim here?”, “Is it crowded here?”, “Where is the seat?”, “Is the door open/closed?”, “Is the floor clean?”, “Are there any spills on the floor?”, “What does this map say?”, “Is this path/road clear?” | YOLO counts, frame luminance, system clock, person crop + SmolVLM2, OCR map reading, depth ground check; low-confidence detections are hedged with “I am not sure” / “It could be…” |
 | Motion / actions | “Is that car moving?”, “What is that person doing?” | track kinematics + MoveNet pose rules, SmolVLM2 fallback when pose abstains |
 
 OCR questions are answered **OCR-first** so common reading tasks are fast
@@ -95,6 +97,21 @@ English half for the English voice. Weak shape candidates in an ordinary room
 are rejected unless CLIP supports the class or the reading supplies a concrete
 field, so a yellow bin is not announced as a bus stop.
 
+Room/place questions use a local MobileCLIP2-S2 check before the VLM: 15
+everyday room types (toilet/bathroom, kitchen, bedroom, living room, dining
+room, office/study, hallway, laundry room, shop, classroom, waiting room,
+stairwell, meeting room, storage room, garage) are scored with text prompts,
+and the reference gallery adds a strong toilet/bathroom anchor from the
+`sample_photos/Toilet` photos. A confident room identity answers directly
+(e.g. “This looks like a toilet or bathroom.”) without letting SmolVLM2 call
+it a kitchen. “What is inside?” / “What is in here?” / “What is in this room?”
+ask for visible objects and pass the confirmed room context into the VLM; if
+the VLM still mentions a conflicting room type, the answer falls back to the
+confirmed room label (plus detected objects when available). A strong outdoor
+reference match suppresses room guesses. Yes/no questions such as “Is this a
+kitchen?” or “Am I in the bathroom?” use the same room check, and “Is this a
+toilet?” is treated as a room check unless the user says “toilet sign”.
+
 The assistant keeps a short **conversation memory** (90 s, 12 turns) so “it”,
 “there”, “the sign” and person pronouns (`he/him/she/her/they/them`) refer to
 what was just discussed. For example, “who is behind me?” remembers the
@@ -105,7 +122,10 @@ context to later VLM prompts, e.g. “how many cups?” → “There are 2 cups.
 repair step fixes common Parakeet mishearings (“acid/essay/asset” → “exit”,
 “bust stop” → “bus stop”) only when a place cue is present. The vocabulary in
 `domain/lexicon.py` covers home, office, street and transit objects plus common
-clothing, packaged products and appliances.
+clothing, packaged products and appliances. Bare count follow-ups (“How many?”,
+“Count them”) resolve to the most recent object asked about even if it was not
+found on that frame; “Many cups.” and “Can’t how many?” are repaired to count
+questions.
 
 ### 3. Accessibility and control
 
@@ -123,22 +143,34 @@ readers. Wake is never the only way to start a request.
 ### Confidence and refusal
 When a YOLO box is below `UNCERTAIN_SCORE` (0.60), answers are hedged unless
 CLIP strongly confirms the crop: locations/yes-no checks say “It could be …;
-I am not sure.”, descriptions are prefixed “It could be.”, and scene
-summaries/counts/crowd answers say “I am not sure…”. A CLIP-only match near
-the threshold is hedged the same way; a box CLIP clearly rejects is treated as
-not seen. VLM answers are instructed to say when something is not clearly
+I am not sure.”, descriptions are prefixed “It could be.”, and counts say
+“I am not sure…”. Scene summaries hedge only when the **main (largest) item**
+is marginal and unconfirmed by CLIP — one low-confidence extra box no longer
+marks a clearly correct person/chair/clock summary as uncertain. Crowd answers
+only hedge when no person is confident or the majority are marginal. A
+CLIP-only match near the threshold is hedged the same way; a box CLIP clearly
+rejects is treated as not seen. Small/far objects are also checked with a
+request-time zoomed tile pass (overlapping tiles each letterboxed to 640,
+mapped back and NMS-merged), so a cup on a far table does not require walking
+closer to be detected. If a requested object is still not found after that
+scan, the reply suggests panning slowly or steadying the camera rather than
+moving closer. VLM answers are instructed to say when something is not clearly
 visible rather than guess.
 
 Silero VAD segments speech, Parakeet TDT 110M transcribes it, and Paradee-8M
-speaks the answer. A deterministic offline repair layer fixes common transit
-mishearings (“acid/essay/asset” → “exit”, “bust stop” → “bus stop”), repairs
-one-edit hotwords (“lable” → “label”, “behine” → “behind”), and extracts a
-recognised command from short noisy transcripts (e.g. a garbled sentence that
-still contains “What’s behind me?”). Transcripts longer than the hands-free
-limit are never shortened, so background conversation stays ignored. The
-microphone path includes a 90 Hz high-pass filter, VAD context padding, peak
-normalisation for ASR (never for the voice gate), and alert ducking while the
-user speaks.
+speaks the answer. A deterministic offline repair database fixes common transit
+mishearings (“acid/essay/asset” → “exit”, “bust stop” → “bus stop”), house and
+object words (“kitchin” → “kitchen”, “cealing” → “ceiling”, “tabel” → “table”,
+“buck” → “book”), and question slips (“what do you sea?” → “what do you see?”,
+“what are texts/jacks?” → “what are these/those?”, “many cups” → “how many
+cups”, “see the cups now” → “can you see the cups now”). One-edit hotword
+repair is guarded against singular/plural changes, and noisy short transcripts
+are searched for a recognised command clause (e.g. “World and what objects are
+on this table?” → “what objects are on this table”). Transcripts longer than
+the hands-free limit are never shortened, so background conversation stays
+ignored. The microphone path includes a 90 Hz high-pass filter, VAD context
+padding, peak normalisation for ASR (never for the voice gate), and alert
+ducking while the user speaks.
 
 ## 2. AI models
 
@@ -258,7 +290,7 @@ If no camera is available use `demo`.
 ### 4. Tests
 
 ```bash
-python -m pytest -q                   # 879 tests
+python -m pytest -q                   # 1014 tests
 python tools/test_wake.py --say "hey vision"
 python tools/audition_alerts.py       # render alert earcons to WAV
 ```
@@ -339,23 +371,20 @@ Runtime; do not import `sherpa_onnx` in the main process.
 
 ## 6. Wake word, microphone and privacy
 
-Always-on listening is **off by default** (`wake_enabled = False`), and path
-alerts are off by default (`alerts_enabled = False`). Enable listening with
-Settings → “Wake up (always listen for speech)”, or by saying/typing **“wake
-up on”** / **“turn on wake up”** (via Talk or typed box while listening is
-off). Disable with **“wake up off”**; ask **“is wake up on/off?”** for a
-yes/no answer. Alarm toggles work the same way: **“alarm on”**, **“turn on
-alarm”**, **“alarm off”**, **“turn off alarm”**, and **“is alarm on/off?”**.
-
-When wake listening is on, recognised scene/read/reason commands are answered
-hands-free without a wake phrase; a nearby-voice gate (inverse-square loudness
-estimate, default within 1.5 m and ≥6 dB above room noise) rejects far voices.
-This is a proximity proxy, not speaker recognition. “Hey Vision” is always
-accepted and is matched on locally transcribed VAD utterances with tolerance
-for mangled forms; nothing is uploaded or written to disk. Talk, shake-to-talk
-and typed commands always work even when listening is off. An acoustic
-openWakeWord model remains planned (`docs/wake-word.md`); do not claim acoustic
-KWS until it passes those tests.
+Always-on listening is **on by default** and **hands-free**: no wake phrase is
+required, so questions after the greeting are answered directly. A nearby-voice
+gate (inverse-square loudness estimate, default within 1.5 m and ≥6 dB above
+room noise) rejects far voices; this is a proximity proxy, not speaker
+recognition. “Hey Vision” is always accepted and matched with tolerance for
+mangled forms; nothing is uploaded or written to disk. Disable listening with
+**“wake up off”** (or Settings → “Wake up (always listen for speech)”); to
+re-enable when listening is off use Settings, Talk or the typed box with
+**“wake up on”** / **“turn on wake up”**. Ask **“is wake up on/off?”** for
+status. Path alerts remain **off by default**; toggle with **“alarm on”**,
+**“turn on alarm”**, **“alarm off”**, **“turn off alarm”**, and ask **“is
+alarm on/off?”**. Talk, shake-to-talk and typed commands always work. An
+acoustic openWakeWord model remains planned (`docs/wake-word.md`); do not
+claim acoustic KWS until it passes those tests.
 
 The microphone path is:
 `Assistant.listen() → FletAudioRecorderMicrophone → Silero VAD trim → Parakeet`.

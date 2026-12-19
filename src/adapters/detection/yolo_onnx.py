@@ -155,6 +155,76 @@ def _sigmoid(values: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(values, -60.0, 60.0)))
 
 
+def _box_iou(first: Box, second: Box) -> float:
+    x1 = max(first.x1, second.x1)
+    y1 = max(first.y1, second.y1)
+    x2 = min(first.x2, second.x2)
+    y2 = min(first.y2, second.y2)
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    union = first.width * first.height + second.width * second.height - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _containment(first: Box, second: Box) -> float:
+    """Intersection divided by the smaller box (duplicate partial tile boxes)."""
+    x1 = max(first.x1, second.x1)
+    y1 = max(first.y1, second.y1)
+    x2 = min(first.x2, second.x2)
+    y2 = min(first.y2, second.y2)
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    smaller = min(first.width * first.height, second.width * second.height)
+    return inter / smaller if smaller > 0 else 0.0
+
+
+def merge_detections(
+    detections: list[Detection],
+    *,
+    iou_threshold: float = DEFAULT_IOU,
+    containment_threshold: float = 0.65,
+    max_detections: int = MAX_DETECTIONS,
+) -> list[Detection]:
+    """Class-wise NMS over detections from overlapping tiles/crops.
+
+    A box clipped by a tile edge can overlap the full box from the neighbouring
+    tile with a low IoU, so a containment ratio suppresses those duplicates too.
+    """
+    ordered = sorted(detections, key=lambda detection: detection.score, reverse=True)
+    kept: list[Detection] = []
+    for candidate in ordered:
+        duplicate = False
+        for existing in kept:
+            if existing.label != candidate.label:
+                continue
+            if (
+                _box_iou(existing.box, candidate.box) >= iou_threshold
+                or _containment(existing.box, candidate.box)
+                >= containment_threshold
+            ):
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(candidate)
+    return kept[:max_detections]
+
+
+def tile_spans(length: int, count: int, overlap: float = 0.2) -> list[tuple[int, int]]:
+    """Evenly spaced overlapping spans covering ``range(length)``."""
+    if count <= 1 or length <= 1:
+        return [(0, max(0, length))]
+    overlap = max(0.0, min(0.45, float(overlap)))
+    denominator = count - (count - 1) * overlap
+    tile = int(round(length / denominator)) if denominator > 0 else length
+    tile = max(1, min(length, tile))
+    max_start = length - tile
+    return [
+        (
+            int(round(index * max_start / (count - 1))),
+            int(round(index * max_start / (count - 1))) + tile,
+        )
+        for index in range(count)
+    ]
+
+
 def decode_yolo26(
     logits: np.ndarray,
     boxes: np.ndarray,
@@ -281,11 +351,15 @@ class YoloDetector:
         )
         self._input_name = self._session.get_inputs()[0].name
 
-    def detect(self, image: np.ndarray) -> list[Detection]:
-        self.load()
+    def _infer(
+        self,
+        image: np.ndarray,
+        confidence: float,
+        allowed: frozenset[str] | None,
+    ) -> list[Detection]:
+        """Run the detector on one image/crop and decode in its own pixels."""
         if self._session is None:  # pragma: no cover - load() raises
             return []
-
         height, width = image.shape[:2]
         canvas, scale, pad_x, pad_y = letterbox(image, self.input_size)
         blob = canvas[:, :, ::-1].transpose(2, 0, 1)[np.newaxis, ...]
@@ -304,7 +378,74 @@ class YoloDetector:
             frame_width=width,
             frame_height=height,
             labels=self.labels,
-            allowed=self.allowed,
-            confidence=self.confidence,
+            allowed=allowed,
+            confidence=confidence,
             iou=self.iou,
         )
+
+    def detect(self, image: np.ndarray) -> list[Detection]:
+        self.load()
+        if self._session is None:  # pragma: no cover - load() raises
+            return []
+        return self._infer(image, self.confidence, self.allowed)
+
+    def detect_tiled(
+        self,
+        image: np.ndarray,
+        *,
+        grid: tuple[int, int] | None = None,
+        overlap: float = 0.2,
+        confidence: float | None = None,
+        allowed: frozenset[str] | None = None,
+    ) -> list[Detection]:
+        """Zoomed pass for small/far objects, mapped back to frame pixels.
+
+        Each overlapping tile is letterboxed to the same 640 input, so a small
+        cup on a far table occupies several times more pixels than it does in
+        the whole-frame pass. Only run this on request: it is ~4-9 detector
+        passes, used for locate/count/scene questions and never every frame.
+        """
+        self.load()
+        if self._session is None:  # pragma: no cover - load() raises
+            return []
+        height, width = image.shape[:2]
+        if grid is None:
+            if width >= height:
+                grid = (3, 2) if width / max(1, height) >= 1.15 else (2, 2)
+            else:
+                grid = (2, 3) if height / max(1, width) >= 1.15 else (2, 2)
+        columns, rows = max(1, int(grid[0])), max(1, int(grid[1]))
+        if columns * rows <= 1:
+            return self._infer(
+                image,
+                self.confidence if confidence is None else confidence,
+                self.allowed if allowed is None else allowed,
+            )
+        fine_confidence = (
+            max(0.18, self.confidence * 0.65) if confidence is None else confidence
+        )
+        labels_allowed = self.allowed if allowed is None else allowed
+        collected: list[Detection] = []
+        for y0, y1 in tile_spans(height, rows, overlap):
+            for x0, x1 in tile_spans(width, columns, overlap):
+                crop = image[y0:y1, x0:x1]
+                if crop.size == 0:
+                    continue
+                for detection in self._infer(crop, fine_confidence, labels_allowed):
+                    box = detection.box
+                    shifted = Box(
+                        x1=box.x1 + x0,
+                        y1=box.y1 + y0,
+                        x2=box.x2 + x0,
+                        y2=box.y2 + y0,
+                        score=box.score,
+                    ).clipped(width, height)
+                    if shifted.width > 1 and shifted.height > 1:
+                        collected.append(
+                            Detection(
+                                box=shifted,
+                                label=detection.label,
+                                score=detection.score,
+                            )
+                        )
+        return merge_detections(collected, iou_threshold=self.iou)

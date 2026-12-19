@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from .lexicon import PRONOUNS, canonical_object, object_words
+from .rooms import ROOM_SPECS, room_kind_from_phrase
 
 ARTICLES = ("a ", "an ", "the ", "my ", "your ", "this ", "that ", "any ", "some ")
 
@@ -439,14 +440,31 @@ ROOM_PHRASES = (
     "what is this place",
     "what's this place",
     "what place is this",
+    "what place am i in",
+    "what place are we in",
+    "which place is this",
     "where am i",
     "where are we",
+    "where am i right now",
+    "where are we right now",
+    "what is this room",
     "what room is this",
     "what's this room",
     "which room is this",
     "what room am i in",
+    "what room are we in",
+    "what kind of room am i in",
+    "what kind of room are we in",
+    "what sort of room am i in",
+    "what type of room am i in",
+    "which room am i in",
     "what kind of room is this",
     "what kind of place is this",
+    "what type of room is this",
+    "what sort of room is this",
+    "what sort of place is this",
+    "what kind of space is this",
+    "what is this space",
     "describe this room",
     "describe the room",
     "describe this place",
@@ -1256,20 +1274,168 @@ CROWD_PHRASES = (
     "how crowded is it",
 )
 
-HOW_MANY = re.compile(r"^how many\s+(.+)$")
+HOW_MANY = re.compile(r"^how many(?:\s+(.*))?$")
 COUNT_TAILS = (
-    " are there",
-    " are here",
-    " do you see",
-    " can you see",
-    " are in front of me",
-    " are around me",
-    " are nearby",
-    " in front of me",
+    "are there",
+    "are here",
+    "do you see",
+    "did you see",
+    "can you see",
+    "can i see",
+    "i can see",
+    "are in front of me",
+    "are around me",
+    "are nearby",
+    "are visible",
+    "in front of me",
+    "around me",
+    "nearby",
+    "can you count",
+    "now",
+    "again",
+)
+# "How many?" / "How many are there?" / "How many on the table?" / "How many of
+# them?" carry no noun — the assistant resolves the last object discussed.
+COUNT_REFERENCE = re.compile(
+    r"^(?:"
+    r"(?:of\s+)?(?:them|those|these|it)"
+    r"|(?:are|is)(?:\s+there)?"
+    r"|(?:are|is)?\s*(?:in|on|inside|around|near|at|under|behind|in front of|here|there)\b.*"
+    r")$"
+)
+COUNT_COMMAND = re.compile(
+    r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+)?"
+    r"count(?:\s+(.*))?$"
 )
 HOLDING_QUESTION = re.compile(
     r"^(?:what|who)(?:'s| is| are)\s+(.+?)\s+holding$"
 )
+
+# "What objects are in the kitchen?" / "What are in the kitchen?" / "Name the
+# things in the kitchen" ask for the contents of a place in the current frame.
+# Keep "in front of me"/"around me" for SCENE and "on the table/label" for
+# REASON/READ.
+_PLACE_PREP = r"(?:in|inside|within|around)"
+_OBJECT_PREP = r"(?:in|inside|within|around|on)"
+_PLACE_GUARD = r"(?!front\b|me\b|us\b|here\b|there\b)"
+_PLACE_ARTICLE = r"(?:the\s+|this\s+|that\s+|my\s+|a\s+|an\s+)?"
+_ASK_LEAD = r"(?:(?:tell me|show me|can you tell me|do you know)\s+)?"
+PLACE_CONTENT_PATTERNS = (
+    # "What objects are on this table?", "What things are there in the room?"
+    re.compile(
+        rf"^{_ASK_LEAD}(?:what|which)\s+(?:objects?|things?|items?)\s+(?:are\s+)?"
+        rf"(?:there\s+)?{_OBJECT_PREP}\s+{_PLACE_GUARD}{_PLACE_ARTICLE}(.+)$"
+    ),
+    # "What are in the kitchen?", "What is in this room?", "What's inside the fridge?"
+    re.compile(
+        rf"^{_ASK_LEAD}(?:what|which)(?:'s|s| is| are)\s+(?:there\s+)?"
+        rf"{_PLACE_PREP}\s+{_PLACE_GUARD}{_PLACE_ARTICLE}(.+)$"
+    ),
+    # "What are the objects in this room?", "What are all the things here?",
+    # "What are all the visible/distilled objects?" (ASR often inserts a
+    # filler adjective before "objects").
+    re.compile(
+        rf"^{_ASK_LEAD}(?:what|which)\s+(?:are|is)\s+(?:all\s+)?(?:the\s+)?"
+        r"(?:[a-z]+\s+){0,2}(?:objects?|things?|items?)"
+        r"(?:\s+(?:here|there|around|in\s+.+|on\s+.+))?$"
+    ),
+    re.compile(
+        rf"^{_ASK_LEAD}what\s+(?:can|do)\s+you\s+see\s+{_OBJECT_PREP}\s+"
+        rf"{_PLACE_GUARD}{_PLACE_ARTICLE}(.+)$"
+    ),
+    re.compile(
+        rf"^{_ASK_LEAD}(?:name|list)\s+(?:the\s+)?(?:objects?|things?|items?)\s+"
+        rf"{_OBJECT_PREP}\s+{_PLACE_GUARD}{_PLACE_ARTICLE}(.+)$"
+    ),
+    re.compile(
+        rf"^{_ASK_LEAD}(?:tell me about|describe)\s+(?:the\s+)?(?:objects?|things?|items?)\s+"
+        rf"{_OBJECT_PREP}\s+{_PLACE_GUARD}{_PLACE_ARTICLE}(.+)$"
+    ),
+    # "What objects are here?", "What objects are there?", "What things are in this room?"
+    re.compile(
+        rf"^{_ASK_LEAD}(?:what|which)\s+(?:objects?|things?|items?)\s+"
+        r"(?:(?:are|is)\s+)?(?:here|there|around|in this room|in this place|"
+        r"in the room|in the kitchen|around here)?$"
+    ),
+    # "Can we see any objects here?", "Do you see any things in the room?"
+    re.compile(
+        r"^(?:can|could)\s+(?:we|you|i)\s+see\s+(?:any\s+)?"
+        r"(?:objects?|things?|items?)(?:\s+.*)?$"
+    ),
+    re.compile(
+        r"^(?:do|did)\s+you\s+see\s+(?:any\s+)?"
+        r"(?:objects?|things?|items?)(?:\s+.*)?$"
+    ),
+    re.compile(
+        r"^are\s+there\s+(?:any\s+)?(?:objects?|things?|items?)"
+        r"(?:\s+(?:here|there|around|in\s+.+|on\s+.+))?$"
+    ),
+    # "What are these?", "What are those?" — list the visible objects.
+    re.compile(r"^what\s+are\s+(?:these|those)$"),
+    # "What is inside?", "What's in here?", "Tell me what is inside"
+    re.compile(
+        rf"^{_ASK_LEAD}(?:what|which)(?:'s|s| is| are)?\s+"
+        r"(?:inside|in here)(?:\s+here)?$"
+    ),
+    # "What objects are inside?", "What things are in here?"
+    re.compile(
+        rf"^{_ASK_LEAD}(?:what|which)\s+(?:objects?|things?|items?)\s+"
+        r"(?:are\s+)?(?:inside|in here)$"
+    ),
+    # "What can you see inside?", "What do you see in here?"
+    re.compile(
+        rf"^{_ASK_LEAD}what\s+(?:can|do|could)\s+(?:you|we|i)\s+see\s+"
+        r"(?:inside|in here)$"
+    ),
+    # "Name the objects here", "List the things inside"
+    re.compile(
+        rf"^{_ASK_LEAD}(?:name|list)\s+(?:the\s+)?"
+        r"(?:objects?|things?|items?)\s+(?:here|inside|in here)$"
+    ),
+)
+
+# "What on the table?", "What is on the table?", "Tell me what is on the desk?"
+ON_PLACE_QUESTION = re.compile(
+    r"^(?:(?:tell me|show me|can you tell me|do you know)\s+)?"
+    r"(?:what|which)(?:'s| is| are)?\s+(?:there\s+)?"
+    r"(?:on|on top of|inside)\s+"
+    r"(?!front\b|me\b|us\b|here\b|there\b)"
+    r"(?:the\s+|this\s+|that\s+|my\s+|a\s+|an\s+)?(.+)$"
+)
+
+
+# "Am I in the bathroom?", "Is this room a kitchen?", "Does this look like a toilet?"
+ROOM_CHECK_PATTERNS = (
+    re.compile(r"^(?:am i|are we) (?:in|inside) (?:a |an |the )?(.+)$"),
+    re.compile(r"^is this (?:place |room )?(?:a |an |the )?(.+)$"),
+    re.compile(r"^is (?:the|this) (?:place|room) (?:a |an |the )?(.+)$"),
+    re.compile(r"^(?:does|do) (?:this|it) look like (?:a |an |the )?(.+)$"),
+    re.compile(r"^is this (?:supposed to be|meant to be) (?:a |an |the )?(.+)$"),
+)
+
+
+def _parse_room_check(spoken: str) -> Request | None:
+    for pattern in ROOM_CHECK_PATTERNS:
+        match = pattern.match(spoken)
+        if match is None:
+            continue
+        fragment = match.group(1).strip()
+        if room_kind_from_phrase(fragment) is not None:
+            return Request(Intent.CHECK, target=fragment)
+    return None
+
+
+def _parse_place_contents(spoken: str) -> Request | None:
+    for pattern in PLACE_CONTENT_PATTERNS:
+        if pattern.match(spoken) is not None:
+            return Request(Intent.DESCRIBE)
+    return None
+
+
+def asks_place_contents(text: str) -> bool:
+    """Whether the utterance asks what is in/inside a place (full-frame VLM)."""
+    spoken = _strip_leadins(normalize(text))
+    return _parse_place_contents(spoken) is not None
 
 FLOOR_PHRASES = (
     "what floor",
@@ -1426,14 +1592,27 @@ def _clean_target(fragment: str) -> str:
             target = target[: -(len(suffix) + 1)].strip()
         elif target == suffix:
             return ""
-    for separator in (" on the ", " on my ", " in the ", " near ", " at "):
+    for separator in (
+        " on the ",
+        " on my ",
+        " on this ",
+        " in the ",
+        " in my ",
+        " in this ",
+        " inside the ",
+        " inside ",
+        " under the ",
+        " behind the ",
+        " near ",
+        " at ",
+    ):
         if separator in target:
             target = target.split(separator)[0]
     # "what does the cup look like" leaves "cup look like" behind.
     for tail in (" look like", " looks like", " be like"):
         if target.endswith(tail):
             target = target[: -len(tail)].strip()
-    for tail in (" is", " are"):
+    for tail in (" is", " are", " now", " again"):
         if target.endswith(tail):
             target = target[: -len(tail)].strip()
     return _strip_target(target)
@@ -1794,17 +1973,68 @@ def _parse_like(spoken: str) -> Request | None:
 
 
 def _parse_count(spoken: str) -> Request | None:
+    """Count a named object, or a bare follow-up like "How many?".
+
+    A bare count has no target: the assistant resolves it from conversation
+    memory (the cup just asked about, or the last count target).
+    """
+    command = COUNT_COMMAND.match(spoken)
+    if command is not None:
+        rest = (command.group(1) or "").strip()
+        if rest.startswith("how many"):
+            nested = _parse_count(rest)
+            if nested is not None:
+                return nested
+            return Request(Intent.COUNT, reference="it")
+        if not rest or rest in {"them", "it", "those", "these", "again", "now"}:
+            return Request(Intent.COUNT, reference="it")
+        if re.match(r"^(?:them|it|those|these)\b", rest):
+            return Request(Intent.COUNT, reference="it")
+        target = _clean_target(rest)
+        if not target:
+            return Request(Intent.COUNT, reference="it")
+        return Request(Intent.COUNT, target=target)
+
     match = HOW_MANY.match(spoken)
     if match is None:
         return None
-    rest = match.group(1).strip()
-    for tail in COUNT_TAILS:
-        if rest.endswith(tail):
-            rest = rest[: -len(tail)].strip()
-            break
-    target = _clean_target(rest)
-    if not target:
-        return None
+    rest = (match.group(1) or "").strip()
+    if not rest:
+        return Request(Intent.COUNT, reference="it")
+    if COUNT_REFERENCE.match(rest):
+        return Request(Intent.COUNT, reference="it")
+
+    stripped = rest
+    changed = True
+    while changed and stripped:
+        changed = False
+        for tail in COUNT_TAILS:
+            if stripped == tail:
+                return Request(Intent.COUNT, reference="it")
+            if stripped.endswith(" " + tail):
+                stripped = stripped[: -(len(tail) + 1)].strip()
+                changed = True
+                break
+        if stripped in {"of them", "of those", "of these", "of it"}:
+            return Request(Intent.COUNT, reference="it")
+    if not stripped or COUNT_REFERENCE.match(stripped):
+        return Request(Intent.COUNT, reference="it")
+    target = _clean_target(stripped)
+    if not target or target in {
+        "are",
+        "is",
+        "do",
+        "did",
+        "can",
+        "could",
+        "you",
+        "there",
+        "them",
+        "those",
+        "these",
+        "it",
+    }:
+        return Request(Intent.COUNT, reference="it")
     return Request(Intent.COUNT, target=target)
 
 
@@ -1826,16 +2056,7 @@ def _parse_reason(spoken: str) -> Request | None:
         return Request(Intent.REASON)
     if HOLDING_QUESTION.match(spoken) is not None:
         return Request(Intent.REASON)
-    if spoken.startswith(
-        (
-            "what is on ",
-            "what's on ",
-            "what is inside ",
-            "what's inside ",
-            "what is in the ",
-            "what's in the ",
-        )
-    ):
+    if ON_PLACE_QUESTION.match(spoken) is not None:
         return Request(Intent.REASON)
     # Spatial questions about an object ("what's behind this person?",
     # "what is next to the sofa?") go to the VLM on the whole frame. Keep
@@ -2053,6 +2274,10 @@ def parse(text: str) -> Request:
     if count_request is not None:
         return count_request
 
+    place_contents_request = _parse_place_contents(spoken)
+    if place_contents_request is not None:
+        return place_contents_request
+
     misc_request = _parse_misc_questions(spoken)
     if misc_request is not None:
         return misc_request
@@ -2101,6 +2326,10 @@ def parse(text: str) -> Request:
             target = _clean_target(match.group(1))
             if target:
                 return Request(Intent.LOCATE, target)
+
+    room_check_request = _parse_room_check(spoken)
+    if room_check_request is not None:
+        return room_check_request
 
     for prefix in CHECK_PREFIXES:
         rest = _starts_with(spoken, (prefix,))

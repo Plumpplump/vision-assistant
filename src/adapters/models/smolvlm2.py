@@ -27,6 +27,28 @@ __all__ = [
 ]
 
 
+def _sentence_from_bare_list(text: str) -> str:
+    """Turn "Chair, table, window." into one complete sentence if needed."""
+    stripped = (text or "").strip().rstrip(".")
+    if not stripped or "," not in stripped:
+        return text
+    if any(
+        f" {word} " in f" {stripped.lower()} "
+        for word in ("is", "are", "was", "were", "see", "sees", "shows", "has", "have", "with", "contains", "there")
+    ):
+        return text
+    items = [
+        item.strip(" .")
+        for item in __import__("re").split(r",|\band\b", stripped)
+        if item.strip(" .")
+    ]
+    if len(items) < 2:
+        return text
+    joined = ", ".join(items[:-1]) + " and " + items[-1]
+    joined = joined[:1].lower() + joined[1:]
+    return f"I can see {joined}."
+
+
 class SmolVlmDescriber:
     name = "smolvlm2-500m"
     capabilities = Capabilities(accepts_image=True, max_sentences=1)
@@ -78,7 +100,26 @@ class SmolVlmDescriber:
         raw = description.text.strip()
         if not raw:
             raise DescriberError("SmolVLM2 returned an empty description.")
-        text = clean_description(raw)
+        listing = any(
+            phrase in question.lower()
+            for phrase in (
+                "complete sentences",
+                "main objects",
+                "objects visible",
+                "objects on",
+                "what objects",
+                "what are in",
+                "what are these",
+                "what are those",
+            )
+        )
+        text = clean_description(
+            raw,
+            max_words=36 if listing else 20,
+            max_sentences=2 if listing else 1,
+        )
+        if listing:
+            text = _sentence_from_bare_list(text)
         print(
             f"[vlm] {description.tokens} tokens, "
             f"{description.latency_ms / 1000:.2f}s, "

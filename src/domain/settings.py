@@ -15,6 +15,10 @@ except ImportError:  # pragma: no cover
 
 APP_NAME = "vision-assist"
 SETTINGS_FILE = "settings.json"
+# v2: always-on listening is on by default (the wake phrase is optional via
+# hands_free). Older files written while v1 defaulted wake_enabled=False are
+# migrated once so the app responds after the greeting.
+SETTINGS_VERSION = 2
 
 
 def default_path() -> Path:
@@ -57,9 +61,10 @@ class Settings:
     corridor: float = 0.35
     haptics_enabled: bool = True
     # speech
-    # Always-on wake listening is off by default; enable it in Settings or by
-    # saying/toggling "wake up on". Talk, shake and typing always work.
-    wake_enabled: bool = False
+    # Always-on listening is on by default so the app answers after the
+    # greeting; hands_free=True means no wake phrase is required. "wake up
+    # off" pauses the always-on loop; Talk, shake and typing always work.
+    wake_enabled: bool = True
     wake_word: str = "hey vision"
     # Hands-free: the always-on VAD loop answers a recognised command without
     # the wake phrase. Background chatter that is not a command is ignored.
@@ -113,6 +118,7 @@ class Settings:
     # little sharper than 128 at a small latency cost; sign crops use 224.
     vlm_detail: int = 192
     clip_threshold: float = 0.22
+    settings_version: int = SETTINGS_VERSION
 
     def normalized(self) -> "Settings":
         self.camera_index = int(self.camera_index)
@@ -157,6 +163,7 @@ class Settings:
         self.vlm_detail = int(
             max(96, min(320, round(float(self.vlm_detail) / 32.0) * 32))
         )
+        self.settings_version = int(self.settings_version or SETTINGS_VERSION)
         self.wake_word = (self.wake_word or "").strip() or "hey vision"
         self.greet_name = (self.greet_name or "").strip() or "David"
         self.describer = (self.describer or "").strip() or "auto"
@@ -187,6 +194,11 @@ class Settings:
             return cls()
         known = {field.name for field in fields(cls)}
         defaults = cls()
+        raw_version = 0
+        try:
+            raw_version = int(raw.get("settings_version", 0) or 0)
+        except (TypeError, ValueError):
+            raw_version = 0
         # A hand-edited or older file can contain a non-numeric value. Coerce
         # what is unambiguous and drop only the fields that cannot be used,
         # rather than refusing to start with a corrupt settings file.
@@ -208,6 +220,12 @@ class Settings:
             except (TypeError, ValueError):
                 continue
             values[key] = value
+        if raw_version < SETTINGS_VERSION:
+            # One-time migration from the version that started silent by
+            # default: turn always-on listening back on so questions after the
+            # greeting are answered. Users can still say "wake up off".
+            values["wake_enabled"] = defaults.wake_enabled
+            values["settings_version"] = SETTINGS_VERSION
         try:
             return cls(**values).normalized()
         except (TypeError, ValueError):

@@ -36,63 +36,169 @@ WORD = re.compile(r"[A-Za-z']+")
 # included so short function words cannot be rewritten accidentally.
 HOTWORDS: frozenset[str] = frozenset(
     {
+        "above",
         "alarm",
         "alerts",
-        "alarm",  # duplicate safe
+        "around",
+        "back",
+        "bag",
+        "bathroom",
+        "bed",
+        "bedroom",
         "behind",
+        "beside",
         "blinds",
+        "book",
+        "books",
+        "bookshelf",
+        "bookcase",
         "bottle",
+        "bowl",
+        "bright",
+        "cabinet",
+        "camera",
+        "ceiling",
+        "chair",
+        "chairs",
+        "clock",
+        "closed",
         "colour",
         "color",
+        "couch",
+        "count",
+        "counter",
+        "countertop",
         "cover",
         "crossing",
         "crosswalk",
+        "crowded",
+        "cup",
         "cupboard",
+        "cups",
+        "curtain",
         "curtains",
+        "dark",
         "describe",
+        "desk",
+        "dim",
+        "dining",
         "direction",
+        "dirty",
         "disable",
+        "dishwasher",
+        "door",
+        "doorway",
+        "drawer",
+        "environment",
+        "empty",
         "entrance",
+        "exit",
         "expire",
         "expiry",
         "falling",
         "floor",
+        "flower",
+        "flowers",
+        "fork",
+        "fridge",
         "front",
+        "glass",
+        "glasses",
         "ground",
+        "hallway",
+        "image",
         "instructions",
+        "items",
+        "keyboard",
+        "keys",
+        "kitchen",
+        "knife",
         "label",
+        "laptop",
         "light",
+        "living",
         "locked",
+        "many",
         "menu",
+        "microwave",
+        "mirror",
         "moving",
+        "much",
+        "mug",
+        "objects",
+        "office",
+        "open",
+        "place",
+        "oven",
         "package",
         "panel",
         "person",
         "phone",
+        "photo",
+        "picture",
+        "plant",
+        "plate",
         "platform",
         "promenade",
         "puddle",
+        "read",
         "receive",
         "receipt",
+        "refrigerator",
+        "remote",
+        "room",
+        "rooms",
+        "shelf",
+        "shelves",
+        "shower",
+        "sign",
+        "signs",
         "signal",
+        "sink",
         "sitting",
+        "sofa",
+        "space",
+        "spoon",
         "stairs",
         "staircase",
         "standing",
         "station",
         "stove",
         "street",
+        "study",
         "switch",
         "table",
+        "television",
         "temperature",
         "thermostat",
+        "things",
+        "time",
+        "toilet",
         "traffic",
         "trains",
         "turn",
+        "tv",
+        "under",
+        "umbrella",
+        "vase",
+        "visible",
         "vision",
+        "wait",
+        "wake",
         "walking",
+        "wall",
+        "wallet",
+        "watching",
         "waving",
+        "well",
+        "where",
+        "what",
         "window",
+        "object",
+        "location",
+        "surroundings",
+        "view",
+        "area",
     }
 )
 
@@ -114,6 +220,42 @@ PHRASE_FIXES: tuple[tuple[str, str], ...] = (
     ("kay described", "describe"),
     ("k described", "describe"),
     ("k describe", "describe"),
+    ("what is it for me", "what is in front of me"),
+    ("what are texts", "what are these"),
+    ("what are jacks", "what are those"),
+    ("what on the", "what is on the"),
+    ("what are the table", "what is on the table"),
+    ("what are the desk", "what is on the desk"),
+    ("what are the chair", "what is on the chair"),
+    ("what are the shelf", "what is on the shelf"),
+    ("what are the floor", "what is on the floor"),
+    ("what are the counter", "what is on the counter"),
+    ("what are the wall", "what is on the wall"),
+    ("what are the fridge", "what is on the fridge"),
+    ("what are the bed", "what is on the bed"),
+    ("what are the sofa", "what is on the sofa"),
+    ("what are the countertop", "what is on the countertop"),
+    # Count follow-ups: ASR drops "how" ("Many cups.") or clips "Can you"
+    # ("See the cups now."). "Can't how many?" is a mangled bare "How many?".
+    ("can't how many", "how many"),
+    ("cant how many", "how many"),
+    ("can how many", "how many"),
+    # Seen / object-list confusions.
+    ("what are dose", "what are those"),
+    ("what are dese", "what are these"),
+    ("what are this", "what are these"),
+    ("what is these", "what are these"),
+    ("what is those", "what are those"),
+    ("what are them", "what are those"),
+    ("what are i in", "what are in"),
+    ("distilled objects", "visible objects"),
+    ("world and what", "what"),
+    # Common "sea/see" and "in front" mishearings.
+    ("do you sea", "do you see"),
+    ("can you sea", "can you see"),
+    ("in front for me", "in front of me"),
+    ("in front for", "in front of"),
+    ("what is this buck", "what is this book"),
 )
 
 LEADING_FILLERS = frozenset(
@@ -134,6 +276,9 @@ LEADING_FILLERS = frozenset(
         "okay",
         "k",
         "kay",
+        "wait",
+        "well",
+        "actually",
     }
 )
 TRAILING_FILLERS = (" please", " thanks", " thank you")
@@ -173,6 +318,10 @@ _PROTECTED = object_words() | frozenset(
         "when",
         "please",
         "say",
+        "tell",
+        "show",
+        "name",
+        "list",
         "read",
         "find",
         "look",
@@ -198,6 +347,37 @@ _PROTECTED = object_words() | frozenset(
         "hello",
         "yes",
         "no",
+        # Domain question/room words: protect a correctly spelled word from a
+        # one-edit "repair" (e.g. place -> plate).
+        "place",
+        "places",
+        "room",
+        "rooms",
+        "area",
+        "space",
+        "location",
+        "environment",
+        "surroundings",
+        "view",
+        "inside",
+        "outside",
+        "around",
+        "kind",
+        "type",
+        "sort",
+        "object",
+        "objects",
+        "thing",
+        "things",
+        "item",
+        "items",
+        "visible",
+        "picture",
+        "image",
+        "photo",
+        "camera",
+        "wait",
+        "well",
     }
 )
 
@@ -247,6 +427,24 @@ def repair_hotwords(
             extracted,
             ((original, extracted),),
         )
+    # 3. No punctuation/extra lead-in words: scan short token windows for a
+    # recognised command phrase ("World and what objects are on this table?").
+    words = original.split()
+    best_span: tuple[int, int] | None = None
+    for start in range(len(words)):
+        for end in range(len(words), start + 2, -1):
+            if best_span is not None and (end - start) <= (best_span[1] - best_span[0]):
+                break
+            candidate = " ".join(words[start:end]).strip(" .,!?;:")
+            if len(WORD.findall(candidate)) < 3:
+                continue
+            if parse(candidate).intent is not Intent.UNKNOWN:
+                best_span = (start, end)
+                break
+    if best_span is not None:
+        extracted = " ".join(words[best_span[0] : best_span[1]]).strip(" .,!?;:")
+        if extracted and extracted != original:
+            return HotwordResult(extracted, ((original, extracted),))
     return HotwordResult(original)
 
 
@@ -286,6 +484,33 @@ def _apply_phrase_fixes(text: str) -> tuple[str, list[tuple[str, str]]]:
     if apostrophe.search(fixed) is not None:
         fixed = apostrophe.sub("what's", fixed)
         fixes.append(("whats", "what's"))
+    # Dropped "how": "Many cups." -> "how many cups." Only kept when the
+    # rewrite actually parses as COUNT (the caller re-validates as well).
+    if re.match(r"^many\s+\w+", fixed, re.IGNORECASE):
+        candidate = re.sub(
+            r"^many\b", "how many", fixed, count=1, flags=re.IGNORECASE
+        )
+        if parse(candidate).intent is Intent.COUNT:
+            fixed = candidate
+            fixes.append(("many ...", "how many ..."))
+    # Clipped "Can you": "See the cups now." -> "can you see the cups now."
+    if re.match(r"^see\s+", fixed, re.IGNORECASE) and parse(fixed).intent is Intent.UNKNOWN:
+        candidate = "can you " + fixed[:1].lower() + fixed[1:]
+        if parse(candidate).intent is not Intent.UNKNOWN:
+            fixed = candidate
+            fixes.append(("see ...", "can you see ..."))
+    # Clipped "Do you": "You see the cups?" -> "do you see the cups?"
+    if re.match(r"^you\s+see\s+", fixed, re.IGNORECASE) and parse(fixed).intent is Intent.UNKNOWN:
+        candidate = "do " + fixed[:1].lower() + fixed[1:]
+        if parse(candidate).intent is not Intent.UNKNOWN:
+            fixed = candidate
+            fixes.append(("you see ...", "do you see ..."))
+    # Dropped leading "w": "hat is in front of me?" -> "what is in front of me?"
+    if re.match(r"^hat\s+(?:is|are)\b", fixed, re.IGNORECASE) and parse(fixed).intent is Intent.UNKNOWN:
+        candidate = "w" + fixed
+        if parse(candidate).intent is not Intent.UNKNOWN:
+            fixed = candidate
+            fixes.append(("hat is ...", "what is ..."))
     return " ".join(fixed.split()), fixes
 
 
@@ -300,6 +525,15 @@ def _repair_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
         best: tuple[tuple[int, int, int, str], str] | None = None
         for candidate in HOTWORDS:
             if abs(len(candidate) - len(word)) > 1:
+                continue
+            # Never change singular<->plural just by one trailing "s": ASR
+            # "where are the exits" must stay plural, not become "exit".
+            if (
+                word.endswith("s")
+                and candidate == word[:-1]
+                or candidate.endswith("s")
+                and word == candidate[:-1]
+            ):
                 continue
             distance = _distance(word, candidate)
             if distance > 1:

@@ -34,7 +34,7 @@ from adapters.paths import models_dir
 MODEL_NAME = "smolvlm2-500m"
 DEFAULT_VARIANT = "q4"
 DEFAULT_IMAGE_SIZE = 512
-MAX_NEW_TOKENS = 32
+MAX_NEW_TOKENS = 44
 IMAGE_TOKEN = "<image>"
 GLOBAL_IMAGE_TOKEN = "<global-img>"
 FAKE_IMAGE_TOKEN = "<fake_token_around_image>"
@@ -105,8 +105,10 @@ def bundle_available() -> bool:
     return find_model_dir() is not None
 
 
-def clean_description(text: str, max_words: int = 20) -> str:
-    """One sentence, no role prefixes, bounded length."""
+def clean_description(
+    text: str, max_words: int = 20, max_sentences: int = 1
+) -> str:
+    """Short answer, no role prefixes, bounded to one or two sentences."""
     text = " ".join(text.replace("\n", " ").split())
     for prefix in (
         "The image shows ",
@@ -116,10 +118,18 @@ def clean_description(text: str, max_words: int = 20) -> str:
     ):
         if text.lower().startswith(prefix.lower()):
             text = text[len(prefix) :]
-    for index, char in enumerate(text):
-        if char in ".!?" and index > 8:
-            text = text[: index + 1]
-            break
+    if max_sentences <= 1:
+        for index, char in enumerate(text):
+            if char in ".!?" and index > 8:
+                text = text[: index + 1]
+                break
+    else:
+        parts = [
+            part.strip()
+            for part in __import__("re").split(r"(?<=[.!?])\s+", text)
+            if part.strip()
+        ]
+        text = " ".join(parts[:max_sentences])
     words = text.split()
     if len(words) > max_words:
         text = " ".join(words[:max_words]).rstrip(",;:") + "."

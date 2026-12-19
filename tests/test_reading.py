@@ -187,12 +187,27 @@ def test_alarm_and_wake_toggles_and_status_queries(text, intent, target):
     assert hands_free_intent(text) is True
 
 
-def test_default_alarm_and_wake_are_off():
+def test_default_alarm_is_off_and_wake_listening_is_on_hands_free():
     from domain.settings import Settings
 
     settings = Settings()
     assert settings.alerts_enabled is False
-    assert settings.wake_enabled is False
+    assert settings.wake_enabled is True
+    assert settings.hands_free is True
+
+
+def test_old_default_silent_settings_migrate_to_listening(tmp_path):
+    from domain.settings import Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(
+        '{"wake_enabled": false, "hands_free": true, "alerts_enabled": false}',
+        encoding="utf-8",
+    )
+    loaded = Settings.load(path)
+    assert loaded.wake_enabled is True
+    assert loaded.hands_free is True
+    assert loaded.alerts_enabled is False
 
 
 def test_read_questions_do_not_steal_existing_sign_or_room_intents():
@@ -290,6 +305,56 @@ class StubDetector:
         return []
 
 
+class ZoomDetector(StubDetector):
+    """Stub detector with a request-time zoomed/tiled pass."""
+
+    def __init__(self, detections=None):
+        super().__init__()
+        self.extra = list(detections or [])
+        self.tiled_calls = []
+
+    def detect_tiled(self, image, **kwargs):
+        self.tiled_calls.append(dict(kwargs))
+        return list(self.extra)
+
+
+class NoClip:
+    name = "no-clip"
+    error = "missing"
+
+    def available(self):
+        return False
+
+
+class AgreeClip:
+    name = "agree-clip"
+    error = None
+
+    def available(self):
+        return True
+
+    def embed_text(self, target):
+        return np.ones(4, dtype=np.float32)
+
+    def score(self, image, embedding):
+        return 0.9
+
+    def best_strip(self, image, embedding):
+        return ("ahead", 0.9)
+
+
+class StubRoomClassifier:
+    name = "stub-room-classifier"
+
+    def __init__(self, match=None):
+        self.match = match
+        self.calls = 0
+
+    def classify(self, image, clip, gallery=None):
+        self.calls += 1
+        return self.match
+
+
 class StubSource:
     name = "stub"
     error = None
@@ -334,7 +399,7 @@ class StubDescriber:
         return self.answer
 
 
-def build_assistant(describer=None, text_reader=None):
+def build_assistant(describer=None, text_reader=None, detector=None, clip=None):
     from adapters.speech import PassthroughSegmenter
     from app.assistant import Assistant
     from domain import Settings
@@ -342,7 +407,7 @@ def build_assistant(describer=None, text_reader=None):
     assistant = Assistant(
         settings=Settings(),
         source=StubSource(),
-        detector=StubDetector(),
+        detector=detector if detector is not None else StubDetector(),
         describer=describer or FakeDescriber(),
         asr=type(
             "Asr",
@@ -360,6 +425,7 @@ def build_assistant(describer=None, text_reader=None):
             },
         )(),
         segmenter=PassthroughSegmenter(),
+        clip=clip if clip is not None else NoClip(),
     )
     if text_reader is not None:
         assistant.text_reader = text_reader
@@ -508,6 +574,142 @@ def test_count_hedges_when_detection_is_low_confidence():
     assert "it could be 1 cup" in reply.lower()
 
 
+@pytest.mark.parametrize(
+    ("text", "target"),
+    [
+        ("How many?", None),
+        ("How many are there?", None),
+        ("How many do you see?", None),
+        ("How many are in front of me?", None),
+        ("How many of them are there?", None),
+        ("How many are on the table?", None),
+        ("Count them", None),
+        ("How many cups are on the table?", "cups"),
+        ("How many cups in front of me?", "cups"),
+        ("Can you count the cups?", "cups"),
+        ("Count the cups on the table", "cups"),
+    ],
+)
+def test_bare_and_named_count_questions_parse(text, target):
+    request = parse(text)
+    assert request.intent is Intent.COUNT
+    assert request.target == target
+    assert hands_free_intent(text) is True
+
+
+def test_how_many_follows_the_last_asked_object_even_when_it_was_missing():
+    from domain import Box, Detection
+
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.clip = NoClip()
+    assistant.scene.detections = []
+    first = asyncio.run(assistant.ask("can you see cups on the table?"))
+    assert "I don't see" in first
+
+    assistant.scene.detections = [
+        Detection(box=Box(140, 180, 200, 250), label="cup", score=0.92)
+    ]
+    reply = asyncio.run(assistant.ask("How many?"))
+    assert reply == "There is 1 cup."
+
+
+def test_how_many_follows_a_previous_count_even_after_other_turns():
+    from domain import Box, Detection
+
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.clip = NoClip()
+    assistant.scene.detections = [
+        Detection(box=Box(140, 180, 200, 250), label="cup", score=0.92)
+    ]
+    assert asyncio.run(assistant.ask("How many cups are there?")) == (
+        "There is 1 cup."
+    )
+    assert asyncio.run(assistant.ask("Many cups.")) == "There is 1 cup."
+    assert asyncio.run(assistant.ask("How many?")) == "There is 1 cup."
+
+
+def test_count_uses_zoomed_tile_scan_for_small_objects():
+    from domain import Box, Detection
+
+    cup = Detection(box=Box(150, 180, 175, 210), label="cup", score=0.85)
+    detector = ZoomDetector([cup])
+    assistant = build_assistant(describer=FakeDescriber(), detector=detector)
+    assistant.clip = NoClip()
+    assistant.scene.detections = []
+    reply = asyncio.run(assistant.ask("how many cups in front of me?"))
+    assert reply == "There is 1 cup."
+    assert detector.tiled_calls
+    assert detector.tiled_calls[-1]["confidence"] < assistant.settings.confidence
+
+
+def test_count_merges_scene_and_zoomed_detections_without_double_counting():
+    from domain import Box, Detection
+
+    cup = Detection(box=Box(150, 180, 175, 210), label="cup", score=0.85)
+    detector = ZoomDetector(
+        [Detection(box=Box(150, 180, 175, 210), label="cup", score=0.80)]
+    )
+    assistant = build_assistant(describer=FakeDescriber(), detector=detector)
+    assistant.clip = NoClip()
+    assistant.scene.detections = [cup]
+    reply = asyncio.run(assistant.ask("how many cups are there"))
+    assert reply == "There is 1 cup."
+
+
+def test_locate_uses_zoomed_tile_scan_for_small_far_object():
+    from domain import Box, Detection
+
+    cup = Detection(box=Box(300, 240, 340, 290), label="cup", score=0.80)
+    detector = ZoomDetector([cup])
+    assistant = build_assistant(describer=FakeDescriber(), detector=detector)
+    assistant.clip = NoClip()
+    assistant.scene.detections = []
+    reply = asyncio.run(assistant.ask("where is the cup?"))
+    assert "don't see" not in reply.lower()
+    assert "cup" in reply.lower()
+    assert detector.tiled_calls
+
+
+def test_locate_miss_after_zoom_advises_against_moving_closer():
+    assistant = build_assistant(describer=FakeDescriber(), detector=ZoomDetector([]))
+    assistant.clip = NoClip()
+    assistant.scene.detections = []
+    reply = asyncio.run(assistant.ask("where is the cup?"))
+    assert "I don't see" in reply
+    assert "panning slowly" in reply
+    assert "rather than moving closer" in reply
+
+
+def test_scene_summary_includes_zoom_only_small_object():
+    from domain import Box, Detection
+
+    cup = Detection(box=Box(300, 220, 340, 270), label="cup", score=0.78)
+    detector = ZoomDetector([cup])
+    assistant = build_assistant(describer=FakeDescriber(), detector=detector)
+    assistant.clip = NoClip()
+    assistant.scene.detections = []
+    assistant.scene.items = []
+    reply = asyncio.run(assistant.ask("what is in front of me"))
+    assert "Cup" in reply
+    assert detector.tiled_calls
+
+
+def test_describe_uses_zoomed_tile_scan_for_small_object():
+    from domain import Box, Detection
+
+    cup = Detection(box=Box(300, 240, 340, 290), label="cup", score=0.82)
+    describer = StubDescriber("A small white cup.")
+    detector = ZoomDetector([cup])
+    assistant = build_assistant(describer=describer, detector=detector)
+    assistant.clip = NoClip()
+    assistant.scene.detections = []
+    reply = asyncio.run(assistant.ask("describe the cup"))
+    assert "cup" in reply.lower()
+    assert describer.requests
+    assert describer.requests[-1].hint == "cup"
+    assert detector.tiled_calls
+
+
 def test_time_question_answers_from_system_clock():
     assistant = build_assistant(describer=FakeDescriber())
     reply = asyncio.run(assistant.ask("what time is it"))
@@ -609,6 +811,7 @@ def test_scene_summary_hedges_on_low_confidence_detection():
     from domain import Box, Detection
 
     assistant = build_assistant(describer=FakeDescriber())
+    assistant.clip = NoClip()
     assistant.scene.detections = [
         Detection(box=Box(200, 120, 380, 420), label="chair", score=0.50)
     ]
@@ -626,6 +829,71 @@ def test_scene_summary_hedges_on_low_confidence_detection():
     reply = asyncio.run(assistant.ask("what is in front of me"))
     assert "I am not sure" in reply
     assert "Chair" in reply
+
+
+def test_scene_summary_does_not_hedge_for_one_marginal_extra_box():
+    from domain import Box, Detection
+    from domain.scene import scene_items
+
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.clip = NoClip()
+    detections = [
+        Detection(box=Box(250, 60, 430, 450), label="person", score=0.94),
+        Detection(box=Box(80, 200, 230, 380), label="chair", score=0.52),
+        Detection(box=Box(440, 120, 490, 170), label="clock", score=0.58),
+    ]
+    assistant.scene.detections = detections
+    assistant.scene.items = scene_items(
+        detections,
+        640,
+        480,
+        camera=assistant.camera,
+        surface_height_m=assistant.settings.surface_height_m,
+        min_ratio=assistant.settings.min_size_ratio,
+    )
+    reply = asyncio.run(assistant.ask("what is in front of me"))
+    assert not reply.startswith("I am not sure.")
+    assert "Person" in reply
+    assert "Chair" in reply
+    assert "Clock" in reply
+
+
+def test_scene_summary_accepts_clip_confirmation_for_marginal_primary():
+    from domain import Box, Detection
+    from domain.scene import scene_items
+
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.clip = AgreeClip()
+    detections = [
+        Detection(box=Box(250, 60, 430, 450), label="person", score=0.52),
+    ]
+    assistant.scene.detections = detections
+    assistant.scene.items = scene_items(
+        detections,
+        640,
+        480,
+        camera=assistant.camera,
+        surface_height_m=assistant.settings.surface_height_m,
+        min_ratio=assistant.settings.min_size_ratio,
+    )
+    reply = asyncio.run(assistant.ask("what is in front of me"))
+    assert reply.startswith("Person")
+    assert "I am not sure" not in reply
+
+
+def test_crowd_answer_does_not_hedge_for_one_marginal_person():
+    from domain import Box, Detection
+
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.clip = NoClip()
+    assistant.scene.detections = [
+        Detection(box=Box(10 + 60 * i, 100, 50 + 60 * i, 300), label="person", score=0.9)
+        for i in range(4)
+    ] + [
+        Detection(box=Box(500, 100, 540, 300), label="person", score=0.50),
+    ]
+    reply = asyncio.run(assistant.ask("is it crowded here"))
+    assert reply == "Yes, it looks crowded: I can see 5 people."
 
 
 def test_seat_question_finds_a_chair():
@@ -718,6 +986,291 @@ def test_he_him_memory_chain_who_behind_describe_doing():
     assert assistant.memory.resolve("he").detail == third
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What are in the kitchen?",
+        "What objects are there in the kitchen?",
+        "What is in the kitchen?",
+        "What's inside the fridge?",
+        "What can you see in the kitchen?",
+        "Name the things in the kitchen",
+        "List the objects in the kitchen",
+        "What are in the kitchen? What objects are there in the kitchen?",
+        "What objects are here?",
+        "What things are here?",
+        "What objects in the room?",
+        "What objects are in the room?",
+        "Can we see any objects here?",
+        "Do you see any objects here?",
+        "Are there any objects here?",
+        "What objects are on this table?",
+        "What objects are there on the table?",
+        "What are the objects in this room?",
+        "What are all the things here?",
+        "What objects are there?",
+        "What are these?",
+        "What are those?",
+        "What do you see on the table?",
+        "Tell me what objects are on the table",
+        "What are all the visible objects?",
+        "What are all the distilled objects?",
+        "What are the visible objects?",
+        "What is inside?",
+        "What's inside?",
+        "What is in here?",
+        "What's in here?",
+        "What objects are inside?",
+        "What can you see inside?",
+        "What can we see in here?",
+        "Tell me what is inside",
+        "What's inside the room?",
+        "Name the objects here",
+        "What is in this space?",
+        "What objects are in this place?",
+    ],
+)
+def test_place_contents_questions_are_describe_hands_free(question):
+    assert parse(question).intent is Intent.DESCRIBE
+    assert hands_free_intent(question) is True
+
+
+def test_what_objects_are_in_the_kitchen_uses_full_frame_vlm():
+    from domain import Box, Detection
+
+    describer = StubDescriber("A fridge, a microwave, and a bottle.")
+    assistant = build_assistant(describer=describer)
+    assistant.scene.detections = [
+        Detection(box=Box(0, 0, 260, 350), label="refrigerator", score=0.86),
+        Detection(box=Box(260, 130, 290, 220), label="bottle", score=0.60),
+    ]
+    reply = asyncio.run(
+        assistant.ask("What are in the kitchen? What objects are there in the kitchen?")
+    )
+    assert "fridge" in reply.lower()
+    assert describer.requests
+    assert describer.requests[-1].image.shape == (480, 640, 3)
+
+
+def test_what_objects_are_here_answers_from_full_frame_vlm():
+    describer = StubDescriber("A bookshelf, a desk, and a chair.")
+    assistant = build_assistant(describer=describer)
+    assistant.scene.detections = []
+    assistant.scene.items = []
+    reply = asyncio.run(assistant.ask("What objects are here?"))
+    assert "bookshelf" in reply.lower()
+    assert describer.requests
+    assert describer.requests[-1].image.shape == (480, 640, 3)
+    assert "Describe the main objects" in describer.requests[-1].question
+
+
+def test_what_do_you_see_falls_back_to_vlm_when_detector_sees_nothing():
+    describer = StubDescriber("A bookshelf with a window and curtains.")
+    assistant = build_assistant(describer=describer)
+    assistant.scene.detections = []
+    assistant.scene.items = []
+    reply = asyncio.run(assistant.ask("What do you see?"))
+    assert "bookshelf" in reply.lower()
+    assert describer.requests
+
+
+def test_world_and_what_objects_are_on_this_table_recovers_phrase():
+    from domain.asr_repair import repair_transcript
+
+    result = repair_transcript("World and what objects are on this table?")
+    assert parse(result.text).intent is Intent.DESCRIBE
+    assert parse(result.text).target is None
+
+
+def test_object_list_prompt_includes_detector_context():
+    from domain import Box, Detection
+
+    describer = StubDescriber("A microwave, a fridge, and a bottle.")
+    assistant = build_assistant(describer=describer)
+    assistant.scene.detections = [
+        Detection(box=Box(0, 0, 260, 350), label="refrigerator", score=0.86),
+        Detection(box=Box(459, 68, 544, 149), label="microwave", score=0.82),
+    ]
+    reply = asyncio.run(assistant.ask("What objects are on this table?"))
+    assert "microwave" in reply.lower()
+    question = describer.requests[-1].question
+    assert "complete sentences" in question
+    assert "comma-separated" in question
+    assert "Detector context" in question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What on the table?",
+        "What is on the table?",
+        "What are on the table?",
+        "Tell me what is on the desk?",
+        "what on the table",
+    ],
+)
+def test_on_table_questions_remain_reason_hands_free(question):
+    assert parse(question).intent is Intent.REASON
+    assert hands_free_intent(question) is True
+
+
+def test_missing_is_and_common_asr_slips_for_table_questions():
+    from domain.asr_repair import repair_transcript
+
+    assert parse("what on the table").intent is Intent.REASON
+    assert parse("what are on the table").intent is Intent.REASON
+    assert parse("tell me what is on the desk").intent is Intent.REASON
+    assert parse("what do you see on the table").intent is Intent.DESCRIBE
+    fixed = repair_transcript("What are the table?").text
+    assert parse(fixed).intent is Intent.REASON
+    assert "table" in fixed
+
+
+def test_bare_object_list_is_turned_into_a_complete_sentence():
+    from adapters.models.smolvlm2 import _sentence_from_bare_list
+
+    assert _sentence_from_bare_list("Chair, table, window.") == (
+        "I can see chair, table and window."
+    )
+    assert _sentence_from_bare_list(
+        "A laptop is on the table, and a chair is beside it."
+    ) == "A laptop is on the table, and a chair is beside it."
+
+
+def _room_match(kind="toilet", label="a toilet or bathroom", confident=True):
+    from adapters.models.rooms import RoomMatch
+
+    return RoomMatch(
+        kind=kind,
+        label=label,
+        score=0.80 if confident else 0.20,
+        margin=0.50 if confident else 0.02,
+        second_kind="kitchen" if kind == "toilet" else "toilet",
+        second_score=0.18,
+        confident=confident,
+        source="reference",
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "what is this place",
+        "where am i",
+        "what is this room",
+        "what kind of room is this",
+        "what room am i in",
+        "what kind of room am i in",
+        "what is this location",
+        "tell me what room this is",
+        "describe this room",
+    ],
+)
+def test_room_identity_questions_use_confident_room_match(question):
+    describer = StubDescriber("A modern kitchen with white cabinets.")
+    assistant = build_assistant(describer=describer)
+    assistant.room_classifier = StubRoomClassifier(_room_match())
+    reply = asyncio.run(assistant.ask(question))
+    assert reply == "This looks like a toilet or bathroom."
+    assert describer.requests == []
+
+
+def test_room_identity_falls_back_to_vlm_when_room_is_uncertain():
+    describer = StubDescriber("A quiet room with a table.")
+    assistant = build_assistant(describer=describer)
+    assistant.room_classifier = StubRoomClassifier(_room_match(confident=False))
+    reply = asyncio.run(assistant.ask("what is this place"))
+    assert reply == "A quiet room with a table."
+    assert describer.requests
+
+
+def test_room_check_answers_yes_and_no():
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.room_classifier = StubRoomClassifier(_room_match())
+    assert asyncio.run(assistant.ask("is this a kitchen?")) == (
+        "No, this looks like a toilet or bathroom, not a kitchen."
+    )
+    assert asyncio.run(assistant.ask("is this a toilet?")) == (
+        "Yes, this looks like a toilet or bathroom."
+    )
+    assert asyncio.run(assistant.ask("am i in the bathroom?")) == (
+        "Yes, this looks like a toilet or bathroom."
+    )
+    assert assistant.last_harness is None
+
+
+def test_room_check_abstains_when_room_is_uncertain():
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.room_classifier = StubRoomClassifier(_room_match(confident=False))
+    assert asyncio.run(assistant.ask("is this a kitchen?")) == (
+        "I can't tell for sure whether this is a kitchen."
+    )
+
+
+def test_room_check_does_not_steal_toilet_sign_question():
+    assistant = build_assistant(describer=FakeDescriber())
+    assistant.room_classifier = StubRoomClassifier(_room_match())
+    # "is this a toilet sign" is a sign question, not a room check.
+    assert parse("is this a toilet sign?").intent is Intent.SIGN
+    # The sign harness is out of scope here; just make sure the room check
+    # path is not selected for the sign wording.
+    assert not assistant._room_answer_conflicts("A toilet.", _room_match())
+
+
+def test_what_is_inside_uses_room_context_and_corrects_kitchen_conflict():
+    describer = StubDescriber("A modern kitchen with white cabinets.")
+    assistant = build_assistant(describer=describer)
+    assistant.room_classifier = StubRoomClassifier(_room_match())
+    reply = asyncio.run(assistant.ask("What is inside?"))
+    assert "kitchen" not in reply.lower()
+    assert reply == "This looks like a toilet or bathroom."
+    assert describer.requests
+    question = describer.requests[-1].question.lower()
+    assert "toilet or bathroom" in question
+    assert describer.requests[-1].image.shape == (480, 640, 3)
+
+
+def test_what_is_inside_keeps_non_conflicting_answer():
+    describer = StubDescriber("A toilet, a sink, and a mirror.")
+    assistant = build_assistant(describer=describer)
+    assistant.room_classifier = StubRoomClassifier(_room_match())
+    reply = asyncio.run(assistant.ask("what's in here?"))
+    assert reply == "A toilet, a sink, and a mirror."
+    assert "toilet or bathroom" in describer.requests[-1].question.lower()
+
+
+def test_asks_room_contents_covers_inside_phrases():
+    from domain.rooms import asks_room_contents
+
+    for text in (
+        "What is inside?",
+        "What's inside?",
+        "What is in here?",
+        "What's in here?",
+        "What is inside this room?",
+        "What objects are inside?",
+        "What can you see inside?",
+        "What's inside the room?",
+        "What is in this space?",
+        "What objects are in this place?",
+        "Name the objects here",
+    ):
+        assert asks_room_contents(text) is True
+    for text in (
+        "What is in front of me?",
+        "What is on the table?",
+        "What's inside the fridge?",
+    ):
+        assert asks_room_contents(text) is False
+
+
+def test_scene_and_label_questions_are_not_stolen_by_place_contents():
+    assert parse("what is in front of me").intent is Intent.SCENE
+    assert parse("what's around me").intent is Intent.SCENE
+    assert parse("what is on the table").intent is Intent.REASON
+    assert parse("what is on the label").intent is Intent.READ
+
+
 def test_count_then_describe_table_stays_consistent():
     from domain import Box, Detection
 
@@ -753,11 +1306,14 @@ async def test_alarm_and_wake_voice_toggles_and_yes_no_queries():
     assert await assistant.ask("alarm off") == "Alarm off."
     assert assistant.settings.alerts_enabled is False
 
-    assert await assistant.ask("is wake up on") == "No, wake up is off."
-    assert await assistant.ask("is wakeup off") == "Yes, wake up is off."
+    assert await assistant.ask("is wake up on") == "Yes, wake up is on."
+    assert await assistant.ask("is wakeup off") == "No, wake up is on."
+    assert await assistant.ask("wake up off") == "Wake up off."
+    assert assistant.settings.wake_enabled is False
+    assert await assistant.ask("is wakeup on") == "No, wake up is off."
     assert await assistant.ask("turn on wake up") == "Wake up on."
     assert assistant.settings.wake_enabled is True
-    assert await assistant.ask("is wakeup on") == "Yes, wake up is on."
+    assert await assistant.ask("is wake up on") == "Yes, wake up is on."
     assert await assistant.ask("wake up off") == "Wake up off."
     assert assistant.settings.wake_enabled is False
     if assistant._wake_task is not None:

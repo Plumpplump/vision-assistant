@@ -68,6 +68,13 @@ REFERENCES = [
     ("sample_photos/HK/images4.jpeg", "busy road with double-decker buses", "road"),
     ("sample_photos/HK/images1.jpeg", "street junction with traffic", "road"),
     ("sample_photos/HK/images2.jpeg", "street corner with traffic and pedestrians", "road"),
+    # Room examples: these give the toilet/bathroom class a strong local
+    # anchor so a tiled bathroom is not misdescribed as a kitchen.
+    ("sample_photos/Toilet/10-beautiful-hong-kong-bathrooms-youll-want-to-linger-in-274-2.webp", "a toilet or bathroom", "toilet"),
+    ("sample_photos/Toilet/HK+Toilet+Room+Toilet+1.jpeg.webp", "a toilet or bathroom", "toilet"),
+    ("sample_photos/Toilet/Pasted 2026-12-19 at 9.01.38 PM.png", "a toilet or bathroom", "toilet"),
+    ("sample_photos/Toilet/images.jpeg", "a toilet or bathroom", "toilet"),
+    ("sample_photos/Toilet/toilet.jpg", "a toilet or bathroom", "toilet"),
 ]
 
 

@@ -169,24 +169,24 @@ class ReferenceGallery:
             confident=top.score >= min_score and margin >= min_margin,
         )
 
-    def scores(
+    def scores_for_embedding(
         self,
-        image: np.ndarray,
-        clip: ClipSearch,
+        query: np.ndarray,
         kind: str | None = None,
         kinds: set[str] | None = None,
     ) -> list[GalleryMatch]:
+        """Score a ready MobileCLIP2 image embedding (no extra image encode)."""
         try:
             self.load()
         except Exception:
             return []
         assert self._embeddings is not None
-        query = clip.encode_image(image)
+        query = np.asarray(query, dtype=np.float32)
         scores = self._embeddings @ query
+        wanted = set(kinds) if kinds else ({kind} if kind else None)
         matches: list[GalleryMatch] = []
         for index, score in enumerate(scores):
             entry = self._entries[index]
-            wanted = set(kinds) if kinds else ({kind} if kind else None)
             if wanted is not None and entry.get("kind") not in wanted:
                 continue
             matches.append(
@@ -199,3 +199,13 @@ class ReferenceGallery:
             )
         matches.sort(key=lambda match: match.score, reverse=True)
         return matches
+
+    def scores(
+        self,
+        image: np.ndarray,
+        clip: ClipSearch,
+        kind: str | None = None,
+        kinds: set[str] | None = None,
+    ) -> list[GalleryMatch]:
+        query = clip.encode_image(image)
+        return self.scores_for_embedding(query, kind=kind, kinds=kinds)
